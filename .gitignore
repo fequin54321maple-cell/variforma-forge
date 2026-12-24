@@ -1,0 +1,13 @@
+node_modules
+dist
+*.stp
+*.step
+*.STP
+*.STEP
+*.ncd
+*.NCD
+*.dxf
+*.DXF
+private/
+test-results/
+shots/

@@ -1,0 +1,231 @@
+// Vista 3D (Three.js): rin revolucionado con colores por vértice, mandril y rodillo(s).
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import type { ForgeResult, Snapshot } from "./core/forgeSolver";
+import { type HeatScale, nodeColor } from "./colormap";
+
+export interface View3DState {
+  result: ForgeResult;
+  snap: Snapshot;
+  scale: HeatScale;
+  heads: 1 | 2;
+  light: boolean;
+  cut: 360 | 270 | 180;
+  spin: number; // ángulo de giro del husillo (rad)
+}
+
+export class View3D {
+  ok = false;
+  error = "";
+  renderer: THREE.WebGLRenderer | null = null;
+  scene = new THREE.Scene();
+  camera: THREE.PerspectiveCamera;
+  controls: OrbitControls | null = null;
+  private rim: THREE.Mesh | null = null;
+  private mandrel: THREE.Mesh | null = null;
+  private rollers: THREE.Group[] = [];
+  private rimKey = "";
+  private mandrelKey = "";
+  private fitted = false;
+  container: HTMLElement;
+  fallback: HTMLElement;
+  state: View3DState | null = null;
+
+  constructor(container: HTMLElement, fallback: HTMLElement) {
+    this.container = container;
+    this.fallback = fallback;
+    this.camera = new THREE.PerspectiveCamera(38, 1, 1, 20000);
+    this.camera.up.set(0, 0, 1);
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
+      this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      container.appendChild(this.renderer.domElement);
+      this.renderer.domElement.style.touchAction = "none";
+      this.renderer.domElement.style.display = "block";
+      this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+      this.controls.enableDamping = true;
+      this.controls.dampingFactor = 0.12;
+      this.scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+      const d1 = new THREE.DirectionalLight(0xffffff, 1.4); d1.position.set(300, -500, 600); this.scene.add(d1);
+      const d2 = new THREE.DirectionalLight(0xffffff, 0.6); d2.position.set(-400, 300, -200); this.scene.add(d2);
+      this.ok = true;
+      fallback.hidden = true;
+    } catch (e) {
+      this.ok = false;
+      this.error = e instanceof Error ? e.message : String(e);
+      fallback.hidden = false;
+      fallback.textContent = "Vista 3D no disponible en este navegador (WebGL). La vista 2D sigue funcionando.";
+    }
+  }
+
+  resize() {
+    if (!this.renderer) return;
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    if (w < 2 || h < 2) return;
+    this.renderer.setSize(w, h, false);
+    this.renderer.domElement.style.width = w + "px";
+    this.renderer.domElement.style.height = h + "px";
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  setState(s: View3DState) {
+    this.state = s;
+    if (!this.ok) return;
+    this.scene.background = new THREE.Color(s.light ? 0xf8fafc : 0x0b1220);
+    this.buildMandrel(s);
+    this.buildRim(s);
+    this.buildRollers(s);
+    if (!this.fitted) this.fit();
+    this.render();
+  }
+
+  fit() {
+    const s = this.state; if (!s) return;
+    let rMax = 100, zMin = 0, zMax = 200;
+    for (const p of s.result.mandrel) { rMax = Math.max(rMax, p.r); zMin = Math.min(zMin, p.z); zMax = Math.max(zMax, p.z); }
+    const cz = (zMin + zMax) / 2;
+    const dist = rMax * 3.4;
+    this.camera.position.set(dist * 0.75, -dist * 1.0, cz + dist * 0.45);
+    this.controls?.target.set(0, 0, cz);
+    this.controls?.update();
+    this.fitted = true;
+  }
+
+  private buildMandrel(s: View3DState) {
+    const m = s.result.mandrel;
+    const key = m.length + ":" + m[0].z + ":" + m[m.length - 1].z + ":" + s.light;
+    if (key === this.mandrelKey && this.mandrel) return;
+    this.mandrelKey = key;
+    if (this.mandrel) { this.scene.remove(this.mandrel); this.mandrel.geometry.dispose(); }
+    const pts: THREE.Vector2[] = [];
+    pts.push(new THREE.Vector2(0.01, m[0].z - 20));
+    pts.push(new THREE.Vector2(m[0].r, m[0].z - 20));
+    for (const p of m) pts.push(new THREE.Vector2(Math.max(0.01, p.r - 0.15), p.z));
+    pts.push(new THREE.Vector2(0.01, m[m.length - 1].z));
+    const geo = new THREE.LatheGeometry(pts, 96);
+    geo.rotateX(Math.PI / 2); // Lathe gira sobre Y; lo pasamos a Z
+    const mat = new THREE.MeshStandardMaterial({ color: s.light ? 0x9ca3af : 0x64748b, metalness: 0.75, roughness: 0.35, side: THREE.DoubleSide });
+    this.mandrel = new THREE.Mesh(geo, mat);
+    this.scene.add(this.mandrel);
+  }
+
+  private buildRim(s: View3DState) {
+    const snap = s.snap;
+    const n = snap.z.length;
+    const segs = s.cut === 360 ? 120 : s.cut === 270 ? 90 : 60;
+    const theta = (s.cut * Math.PI) / 180;
+    const key = [snap.frame, s.scale.mode, s.cut, n, snap.length.toFixed(2)].join("|");
+    if (key === this.rimKey && this.rim) return;
+    this.rimKey = key;
+    if (this.rim) { this.scene.remove(this.rim); this.rim.geometry.dispose(); }
+
+    // perfil cerrado de la pared: interior (ida) + exterior (vuelta)
+    const prof: { z: number; r: number; i: number }[] = [];
+    for (let i = 0; i < n; i++) prof.push({ z: snap.z[i], r: snap.rm[i], i });
+    for (let i = n - 1; i >= 0; i--) prof.push({ z: snap.z[i], r: snap.rm[i] + snap.t[i], i });
+    const m = prof.length;
+    const pos: number[] = [], col: number[] = [], idx: number[] = [];
+    for (let k = 0; k <= segs; k++) {
+      const a = Math.PI / 2 - theta / 2 + (theta * k) / segs; // deja abierta la parte hacia la cámara (-Y)
+      const ca = Math.cos(a), sa = Math.sin(a);
+      for (let j = 0; j < m; j++) {
+        const p = prof[j];
+        pos.push(p.r * ca, p.r * sa, p.z);
+        const c = nodeColor(snap, s.scale, p.i);
+        col.push(c[0], c[1], c[2]);
+      }
+    }
+    for (let k = 0; k < segs; k++) {
+      for (let j = 0; j < m; j++) {
+        const j2 = (j + 1) % m;
+        const a = k * m + j, b = k * m + j2, c = (k + 1) * m + j, d = (k + 1) * m + j2;
+        idx.push(a, c, b, b, c, d);
+      }
+    }
+    // tapas del corte
+    if (s.cut !== 360) {
+      for (const k of [0, segs]) {
+        const base = pos.length / 3;
+        const a = (theta * k) / segs;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        for (let i = 0; i < n; i++) {
+          pos.push(snap.rm[i] * ca, snap.rm[i] * sa, snap.z[i]);
+          pos.push((snap.rm[i] + snap.t[i]) * ca, (snap.rm[i] + snap.t[i]) * sa, snap.z[i]);
+          const c = nodeColor(snap, s.scale, i);
+          col.push(c[0] * 0.8, c[1] * 0.8, c[2] * 0.8, c[0] * 0.8, c[1] * 0.8, c[2] * 0.8);
+        }
+        for (let i = 0; i < n - 1; i++) {
+          const p0 = base + 2 * i, p1 = p0 + 1, p2 = p0 + 2, p3 = p0 + 3;
+          idx.push(p0, p2, p1, p1, p2, p3);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide });
+    this.rim = new THREE.Mesh(geo, mat);
+    this.scene.add(this.rim);
+  }
+
+  private buildRollers(s: View3DState) {
+    const count = s.heads === 2 ? 2 : 1;
+    while (this.rollers.length > count) { const g = this.rollers.pop()!; this.scene.remove(g); }
+    while (this.rollers.length < count) {
+      const g = new THREE.Group();
+      // Rodillo de conformado: disco con nariz toroidal, eje paralelo al husillo (Z).
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 56), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.9, roughness: 0.22 }));
+      body.rotation.x = Math.PI / 2;
+      body.name = "body";
+      const nose = new THREE.Mesh(new THREE.TorusGeometry(1, 1, 20, 72), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9, roughness: 0.2 }));
+      nose.name = "nose";
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 32), new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.7, roughness: 0.4 }));
+      hub.rotation.x = Math.PI / 2;
+      hub.name = "hub";
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0xf43f5e }));
+      spoke.name = "mark";
+      g.add(body, nose, hub, spoke);
+      this.scene.add(g);
+      this.rollers.push(g);
+    }
+    const snap = s.snap;
+    this.rollers.forEach((g, k) => {
+      if (!snap.roller) { g.visible = false; return; }
+      g.visible = true;
+      const R = snap.nose;
+      const rc = snap.roller.r;
+      const Rout = R * 3.0; // radio exterior del rodillo
+      const rAxis = rc + Rout;
+      const ang = -Math.PI / 2 + k * Math.PI; // lado de la cámara (-Y) y opuesto
+      g.position.set(rAxis * Math.cos(ang), rAxis * Math.sin(ang), snap.roller.z);
+      const w = Math.max(6, R * 1.3); // ancho axial del rodillo
+      const body = g.getObjectByName("body") as THREE.Mesh;
+      body.scale.set(Math.max(1, Rout - R), w, Math.max(1, Rout - R));
+      const nose = g.getObjectByName("nose") as THREE.Mesh;
+      nose.scale.set(Rout - R, Rout - R, R);
+      const hub = g.getObjectByName("hub") as THREE.Mesh;
+      hub.scale.set(R * 0.55, w * 1.8, R * 0.55);
+      const mark = g.getObjectByName("mark") as THREE.Mesh;
+      mark.scale.set((Rout - R) * 0.8, w * 1.05, R * 0.35);
+      mark.position.set((Rout - R) * 0.45, 0, 0);
+      g.rotation.z = s.spin * 2.5 + k;
+    });
+  }
+
+  render() {
+    if (!this.renderer || !this.ok) return;
+    this.controls?.update();
+    try { this.renderer.render(this.scene, this.camera); } catch (e) { this.ok = false; this.fallback.hidden = false; }
+  }
+
+  toBlob(): Promise<Blob> {
+    return new Promise((resolve, reject) => {
+      if (!this.renderer) return reject(new Error("3D no disponible"));
+      this.render();
+      this.renderer.domElement.toBlob((b) => (b ? resolve(b) : reject(new Error("No se pudo generar PNG 3D"))), "image/png");
+    });
+  }
+}
