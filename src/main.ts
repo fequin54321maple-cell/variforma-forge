@@ -6,7 +6,7 @@ import { saveFile } from "./core/saveFile";
 import { buildDxf } from "./core/export";
 import {
   DEFAULT_ALIGN, DEFAULT_MANDREL, DEFAULT_PREFORM, mandrelParametric, preformParametric, profileFromDxf, profileFromStep,
-  rAt, type AlignOpts, type MandrelParam, type PreformParam,
+  rAt, applyAlign, autoAlignPreformToMandrel, ncWorkZone, type AlignOpts, type MandrelParam, type PreformParam,
 } from "./core/profiles";
 import { DEMO_MANDREL, DEMO_PREFORM, demoNc } from "./core/demo";
 import { ALLOYS, DEFAULT_SOLVER, solveForge, innerSurface, outerSurface, type AlloyPreset, type ForgeResult } from "./core/forgeSolver";
@@ -43,6 +43,11 @@ const state = {
   speed: 1,
   result: null as ForgeResult | null,
   showPreform: true,
+  rawPreOuter: null as P2[] | null,
+  rawPreInner: null as P2[] | null,
+  preformManual: false,
+  lastAuto: null as { dz: number; flipZ: boolean; note: string } | null,
+  fitKey: "",
 };
 
 const view2d = new View2D($<HTMLCanvasElement>("c2d"));
@@ -57,6 +62,12 @@ function setStatus(id: string, msg: string, err = false) { const e = $(id); e.te
 function align(): AlignOpts {
   return { ...DEFAULT_ALIGN, dz: num("mDz", 0), flipZ: $<HTMLInputElement>("mFlip").checked, dxfY: ($<HTMLSelectElement>("dxfY").value as "diameter" | "radius") };
 }
+function alignPreform(): AlignOpts {
+  return { ...DEFAULT_ALIGN, dz: num("pDz", 0), flipZ: $<HTMLInputElement>("pFlip").checked, dxfY: ($<HTMLSelectElement>("dxfY").value as "diameter" | "radius") };
+}
+function setDz(id: string, v: number) { $<HTMLInputElement>(id).value = String(Math.round(v * 100) / 100); }
+const rawAlign = (): AlignOpts => ({ ...DEFAULT_ALIGN, dxfY: ($<HTMLSelectElement>("dxfY").value as "diameter" | "radius") });
+const shift = (pts: P2[] | undefined, a: AlignOpts) => (pts ? applyAlign(pts, a) : undefined);
 
 function fillParamInputs() {
   const m = state.mandrelParam, p = state.preformParam;
@@ -69,13 +80,14 @@ function buildMandrel() {
   const a = align();
   try {
     if (state.mandrelSrc.kind === "step" && state.mandrelSrc.text) {
-      const r = profileFromStep(state.mandrelSrc.text, "mandrel", a, state.mandrelSrc.name);
+      const useInner = $<HTMLInputElement>("mInner").checked;
+      const r = profileFromStep(state.mandrelSrc.text, "mandrel", a, state.mandrelSrc.name, useInner);
       state.mandrel = r.work.pts;
     } else if (state.mandrelSrc.kind === "dxf" && state.mandrelSrc.text) {
       const r = profileFromDxf(state.mandrelSrc.text, "mandrel", a, state.mandrelSrc.name);
       state.mandrel = r.work.pts;
     } else {
-      state.mandrel = mandrelParametric(state.mandrelParam);
+      state.mandrel = applyAlign(mandrelParametric(state.mandrelParam), a);
     }
     if (state.mandrel.length < 2) throw new Error("Perfil de mandril vacío.");
     setStatus("stMandrel", state.mandrelSrc.name + " · Z " + state.mandrel[0].z.toFixed(1) + " → " + state.mandrel[state.mandrel.length - 1].z.toFixed(1) + " mm");
@@ -86,34 +98,77 @@ function buildMandrel() {
 }
 
 function buildPreform() {
-  const a = align();
+  const a = alignPreform();
+  state.rawPreOuter = null; state.rawPreInner = null;
   try {
     if (state.preformSrc.kind === "param" || !state.preformSrc.text) {
       const r = preformParametric(state.preformParam, state.mandrel);
-      state.preOuter = r.outer; state.preInner = r.inner;
+      state.preOuter = applyAlign(r.outer, a); state.preInner = applyAlign(r.inner, a);
     } else {
       const r = state.preformSrc.kind === "step"
-        ? profileFromStep(state.preformSrc.text, "preform", a, state.preformSrc.name)
-        : profileFromDxf(state.preformSrc.text, "preform", a, state.preformSrc.name);
-      let outer = r.outer || r.work.pts;
-      let inner = r.inner;
-      if (inner && inner.length > 1) {
-        // la preforma se apoya en el mandril: si su interior está por dentro del mandril, se usa el mandril
-        let below = 0;
-        for (const q of inner) if (q.r < rAt(state.mandrel, q.z) - 0.3) below++;
-        if (below > inner.length * 0.3) inner = undefined;
-      }
-      // limitar al tramo donde la cara exterior queda fuera del mandril
-      outer = outer.filter((q) => q.r > rAt(state.mandrel, q.z) + 0.3);
-      if (outer.length < 3) throw new Error("La preforma no queda por fuera del mandril (revisa ΔZ / Voltear Z).");
+        ? profileFromStep(state.preformSrc.text, "preform", rawAlign(), state.preformSrc.name)
+        : profileFromDxf(state.preformSrc.text, "preform", rawAlign(), state.preformSrc.name);
+      const outer = shift(r.outer || r.work.pts, a)!;
+      const inner = shift(r.inner, a);
+      state.rawPreOuter = r.outer || r.work.pts;
+      state.rawPreInner = r.inner || null;
+      if (outer.length < 3) throw new Error("Perfil de preforma vacío.");
       state.preOuter = outer; state.preInner = inner;
     }
-    setStatus("stPreform", state.preformSrc.name + " · largo " + (state.preOuter[state.preOuter.length - 1].z - state.preOuter[0].z).toFixed(1) + " mm");
+    const z0 = state.preOuter[0].z, z1 = state.preOuter[state.preOuter.length - 1].z;
+    setStatus("stPreform", state.preformSrc.name + " · Z " + z0.toFixed(1) + " → " + z1.toFixed(1) + " mm · largo " + (z1 - z0).toFixed(1) + " mm");
   } catch (e) {
     setStatus("stPreform", "Error: " + (e instanceof Error ? e.message : String(e)) + " · se usa paramétrica", true);
     const r = preformParametric(state.preformParam, state.mandrel);
     state.preOuter = r.outer; state.preInner = r.inner;
   }
+}
+
+/** Alinea automáticamente la preforma cargada (.STP/.DXF) sobre el mandril ya posicionado. */
+function autoAlignPreform(announce = true): boolean {
+  if (state.preformSrc.kind === "param" || !state.preformSrc.text) {
+    if (announce) toast("La preforma paramétrica ya se genera sobre el mandril.");
+    return false;
+  }
+  buildMandrel();
+  buildPreform();
+  if (!state.rawPreOuter) return false;
+  const res = autoAlignPreformToMandrel({ outer: state.rawPreOuter, inner: state.rawPreInner || undefined }, state.mandrel, ncWorkZone(state.nc));
+  setDz("pDz", res.dz);
+  $<HTMLInputElement>("pFlip").checked = res.flipZ;
+  state.preformManual = false;
+  state.lastAuto = { dz: res.dz, flipZ: res.flipZ, note: res.note };
+  setStatus("stAlignP", "🎯 Auto-alineado: ΔZ " + (res.dz >= 0 ? "+" : "") + res.dz.toFixed(2) + " mm" + (res.flipZ ? " · Z volteado" : "") + " · " + res.note.split(" · ")[0]);
+  if (announce) toast("Preforma auto-alineada: ΔZ " + (res.dz >= 0 ? "+" : "") + res.dz.toFixed(2) + " mm");
+  return true;
+}
+
+/**
+ * Auto-alinear del mandril: si el mandril no se traslapa con la zona de corte del NC, lo corre para que sí;
+ * después vuelve a asentar la preforma sobre el mandril.
+ */
+function autoAlignMandrel() {
+  buildMandrel();
+  const zone = ncWorkZone(state.nc);
+  let moved = 0;
+  if (zone && state.mandrelSrc.kind !== "param") {
+    const m0 = state.mandrel[0].z, m1 = state.mandrel[state.mandrel.length - 1].z;
+    const overlap = Math.min(m1, zone.z1) - Math.max(m0, zone.z0);
+    if (overlap < 0.25 * (zone.z1 - zone.z0)) {
+      moved = Math.round(((zone.z0 + zone.z1) / 2 - (m0 + m1) / 2) * 100) / 100;
+      setDz("mDz", num("mDz", 0) + moved);
+    }
+  }
+  const ok = autoAlignPreform(false);
+  setStatus("stAlignM", "🎯 Mandril ΔZ " + num("mDz", 0).toFixed(2) + " mm" + (moved ? " (corrido " + moved.toFixed(2) + " hacia el NC)" : " (sin cambio)") + (ok ? " · preforma re-asentada" : ""));
+  recompute(true);
+  refitViews();
+}
+
+function refitViews() {
+  view2d.resetView();
+  view3d.fit();
+  view3d.render();
 }
 
 function parseNc() {
@@ -181,7 +236,7 @@ function recompute(keepProgress = false) {
   const t0 = performance.now();
   try {
     state.result = solveForge(
-      { mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc },
+      { mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc, realPreform: state.preformSrc.kind !== "param" },
       {
         ...DEFAULT_SOLVER, alloy: state.alloy, tempC: state.tempC, heads: state.heads, tools: state.tools,
         enabledPasses: state.enabled, maxPassReduction: num("limPass", 45), maxTotalReduction: num("limTotal", 70),
@@ -200,7 +255,11 @@ function recompute(keepProgress = false) {
   setStatus("stCalc", "Cálculo: " + res.calcMs.toFixed(0) + " ms · " + res.snapshots.length + " fotogramas · " + res.nodeCount + " nodos · total " + (performance.now() - t0).toFixed(0) + " ms");
   renderPassButtons();
   renderAlerts();
+  const fk = [state.mandrel[0]?.z.toFixed(2), state.mandrel[state.mandrel.length - 1]?.z.toFixed(2), res.preformOuter0[0]?.z.toFixed(2), res.preformOuter0[res.preformOuter0.length - 1]?.z.toFixed(2), state.heads].join("|");
+  const changed = fk !== state.fitKey;
+  state.fitKey = fk;
   draw();
+  if (changed) refitViews();
 }
 
 function renderPassButtons() {
@@ -340,9 +399,27 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
       } else {
         if (k === "nc") throw new Error("Formato no reconocido: usa .STP, .STEP o .DXF");
         const loaded: Loaded = { kind: k, text, name: f.name };
-        if (role === "mandrel") state.mandrelSrc = loaded; else state.preformSrc = loaded;
+        if (role === "mandrel") {
+          state.mandrelSrc = loaded;
+          if (k === "step") {
+            // rin como mandril: activar por defecto "Usar cara interior del .STP" si hay pared interior y exterior separadas
+            try {
+              const probe = profileFromStep(text, "mandrel", rawAlign(), f.name, false);
+              $("mInnerWrap").hidden = !probe.separated;
+              $<HTMLInputElement>("mInner").checked = probe.separated;
+            } catch { $("mInnerWrap").hidden = true; }
+          } else $("mInnerWrap").hidden = true;
+        } else {
+          state.preformSrc = loaded;
+          state.preformManual = false;
+          setDz("pDz", 0); $<HTMLInputElement>("pFlip").checked = false;
+        }
+      }
+      if (role !== "nc" || state.preformSrc.kind !== "param") {
+        if (state.preformSrc.kind !== "param" && !state.preformManual) autoAlignPreform(false);
       }
       recompute();
+      refitViews();
     } catch (e) {
       setStatus(role === "mandrel" ? "stMandrel" : role === "preform" ? "stPreform" : "stNc", "Error: " + (e instanceof Error ? e.message : String(e)), true);
     }
@@ -356,6 +433,11 @@ function loadDemo() {
   state.mandrelParam = { ...DEMO_MANDREL };
   state.preformParam = { ...DEMO_PREFORM };
   state.ncText = demoNc(); state.ncName = "Demo sintética O9100";
+  setDz("mDz", 0); setDz("pDz", 0);
+  $<HTMLInputElement>("mFlip").checked = false; $<HTMLInputElement>("pFlip").checked = false;
+  $<HTMLInputElement>("mInner").checked = false; $("mInnerWrap").hidden = true;
+  state.preformManual = false;
+  setStatus("stAlignP", "Al cargar una preforma .STP/.DXF se alinea sola sobre el mandril."); setStatus("stAlignM", "");
   state.tools = {};
   fillParamInputs();
   parseNc();
@@ -448,7 +530,16 @@ function bindUI() {
   $<HTMLInputElement>("temp").onchange = () => { state.tempC = num("temp", state.tempC); recompute(true); };
   $<HTMLInputElement>("limPass").onchange = () => recompute(true);
   $<HTMLInputElement>("limTotal").onchange = () => recompute(true);
-  for (const id of ["mDz", "mFlip", "dxfY"]) $(id).addEventListener("change", () => recompute(true));
+  for (const id of ["mDz", "mFlip", "dxfY", "mInner"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
+  for (const id of ["pDz", "pFlip"]) $(id).addEventListener("change", () => { state.preformManual = true; setStatus("stAlignP", "Ajuste manual: ΔZ " + num("pDz", 0).toFixed(2) + " mm"); recompute(true); refitViews(); });
+  document.querySelectorAll<HTMLButtonElement>("[data-nudge]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.nudge!;
+    setDz(id, num(id, 0) + parseFloat(b.dataset.d!));
+    if (id === "pDz") { state.preformManual = true; setStatus("stAlignP", "Ajuste manual: ΔZ " + num("pDz", 0).toFixed(2) + " mm"); }
+    recompute(true); refitViews();
+  });
+  $("btnAutoPreform").onclick = () => { autoAlignPreform(true); recompute(true); refitViews(); };
+  $("btnAutoMandrel").onclick = () => autoAlignMandrel();
   $("btnMandrelParam").onclick = () => {
     state.mandrelParam = { zBase: num("mZBase"), length: num("mLen", 250), dBase: num("mDBase", 452), dNose: num("mDNose", 438), lipD: num("mLipD"), lipLen: num("mLipLen") };
     state.mandrelSrc = { kind: "param", name: "Paramétrico" };

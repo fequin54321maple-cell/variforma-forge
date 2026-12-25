@@ -82,10 +82,17 @@ export class View3D {
 
   fit() {
     const s = this.state; if (!s) return;
-    let rMax = 100, zMin = 0, zMax = 200;
-    for (const p of s.result.mandrel) { rMax = Math.max(rMax, p.r); zMin = Math.min(zMin, p.z); zMax = Math.max(zMax, p.z); }
+    let rMax = 100, zMin = Infinity, zMax = -Infinity;
+    const acc = (z: number, r: number) => { rMax = Math.max(rMax, r); zMin = Math.min(zMin, z); zMax = Math.max(zMax, z); };
+    for (const p of s.result.mandrel) acc(p.z, p.r);
+    for (const p of s.result.preformOuter0) acc(p.z, p.r);
+    const sn = s.snap;
+    for (let i = 0; i < sn.z.length; i++) acc(sn.z[i], sn.rm[i] + sn.t[i]);
+    if (sn.roller) acc(sn.roller.z, sn.roller.r + sn.nose);
+    if (!Number.isFinite(zMin)) { zMin = 0; zMax = 200; }
     const cz = (zMin + zMax) / 2;
-    const dist = rMax * 3.4;
+    const span = Math.max(rMax * 2, zMax - zMin);
+    const dist = span * 1.75;
     this.camera.position.set(dist * 0.75, -dist * 1.0, cz + dist * 0.45);
     this.controls?.target.set(0, 0, cz);
     this.controls?.update();

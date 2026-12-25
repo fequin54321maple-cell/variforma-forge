@@ -109,3 +109,11 @@ body.light .pane-title { color: #111827; }
   .card { min-width: 96px; padding: 3px 6px; }
 }
 @media (min-width: 901px) { #btnMenu { display: none; } }
+
+.align-box { margin-top: 8px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); display: flex; flex-direction: column; gap: 6px; }
+.align-row { display: flex; align-items: flex-end; gap: 6px; flex-wrap: wrap; }
+.align-row > label:not(.chk) { flex: 1 1 70px; min-width: 64px; }
+.align-row .chk { margin-top: 0; }
+.nudges { display: flex; gap: 3px; }
+.nudges .btn { padding: 4px 6px; min-width: 30px; }
+[hidden] { display: none !important; }

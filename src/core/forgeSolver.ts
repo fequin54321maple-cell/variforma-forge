@@ -174,25 +174,73 @@ export interface SolverInput {
   preformOuter: P2[];      // cara exterior inicial
   preformInner?: P2[];     // cara interior inicial (si viene de STP/DXF); por defecto = mandril
   nc: NcProgramSim;
+  /** Preforma real (.STP/.DXF): espesor inicial = cara exterior − mandril, solo sobre el mandril. */
+  realPreform?: boolean;
 }
 
 export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
   const tStart = performance.now();
   const notes: string[] = [];
   const curve = new MandrelCurve(inp.mandrel);
-  const outer0 = inp.preformOuter.slice().sort((a, b) => a.z - b.z);
-  const zP0 = outer0[0].z, zP1 = outer0[outer0.length - 1].z;
+  let outer0 = inp.preformOuter.slice().sort((a, b) => a.z - b.z);
+  let zP0 = outer0[0].z, zP1 = outer0[outer0.length - 1].z;
+  const mand = inp.mandrel.slice().sort((a, b) => a.z - b.z);
+  const zMandrelMin = mand[0].z, zMandrelMax = mand[mand.length - 1].z;
+  if (inp.realPreform) {
+    // Solo el tramo donde la preforma cubre el mandril: nada colgando a la izquierda (Z < zMandrelMin)
+    // ni más allá del frente del mandril, y solo donde la cara exterior queda fuera del mandril.
+    const lo = Math.max(zP0, zMandrelMin), hi = Math.min(zP1, zMandrelMax);
+    const ok = (z: number) => rAt(outer0, z) > rAt(mand, z) + 0.15;
+    let a = lo, b = hi;
+    if (hi > lo) {
+      const zs: number[] = [];
+      for (let z = lo; z <= hi + 1e-9; z += 0.25) zs.push(z);
+      // tramo continuo más largo con material fuera del mandril
+      let bestA = -1, bestB = -1, curA = -1;
+      for (let k = 0; k <= zs.length; k++) {
+        const good = k < zs.length && ok(zs[k]);
+        if (good && curA < 0) curA = k;
+        if (!good && curA >= 0) { if (bestA < 0 || k - 1 - curA > bestB - bestA) { bestA = curA; bestB = k - 1; } curA = -1; }
+      }
+      if (bestA >= 0) { a = zs[bestA]; b = zs[bestB]; }
+    }
+    // zona de nariz/fondo: donde el mandril cae hacia el centro (receso) y la "pared" deja de ser pared de barril
+    if (b - a > 2) {
+      const ts: number[] = [];
+      for (let z = a; z <= b + 1e-9; z += 0.5) ts.push(Math.max(0, rAt(outer0, z) - rAt(mand, z)));
+      const sorted = ts.slice().sort((x, y) => x - y);
+      const med = sorted[Math.floor(sorted.length / 2)] || 1;
+      // avanzar desde atrás por el barril y cortar donde el espesor salta (inicio del receso de nariz)
+      const lim = Math.max(3 * med, med + 15);
+      let kEnd = ts.length - 1;
+      let seenBarrel = false;
+      for (let k = 0; k < ts.length; k++) {
+        if (ts[k] <= lim) seenBarrel = true;
+        else if (seenBarrel && k > ts.length * 0.5) { kEnd = k - 1; break; }
+      }
+      const bNew = a + kEnd * 0.5;
+      if (bNew < b - 0.5 && bNew - a > 2) { b = bNew; notes.push("Preforma real: se excluye la zona de nariz/fondo (Z > " + b.toFixed(1) + ") donde el espesor no es pared de barril."); }
+    }
+    if (b - a > 2) {
+      zP0 = a; zP1 = b;
+      outer0 = [{ z: a, r: rAt(outer0, a) }, ...outer0.filter((q) => q.z > a + 1e-6 && q.z < b - 1e-6), { z: b, r: rAt(outer0, b) }];
+    }
+  }
   const N = Math.max(40, Math.min(400, opt.nodes | 0));
 
   // nodos materiales equiespaciados en z sobre la preforma inicial
   const zN = new Float64Array(N), sN = new Float64Array(N);
   const t = new Float64Array(N), t0 = new Float64Array(N), tPass = new Float64Array(N);
   const eps = new Float64Array(N), vol = new Float64Array(N);
-  const innerAt = (z: number) => (inp.preformInner && inp.preformInner.length > 1 ? rAt(inp.preformInner, z) : rAt(inp.mandrel, z));
+  const innerAt = (z: number) => {
+    const rm = rAt(inp.mandrel, z);
+    if (inp.realPreform) return rm; // la preforma se apoya en el mandril: t0 = r_exterior − r_mandril
+    return inp.preformInner && inp.preformInner.length > 1 ? Math.max(rm, rAt(inp.preformInner, z)) : rm;
+  };
   for (let i = 0; i < N; i++) {
     const z = zP0 + ((zP1 - zP0) * i) / (N - 1);
     zN[i] = z; sN[i] = curve.sOfZ(z);
-    const tt = Math.max(0.2, rAt(outer0, z) - innerAt(z));
+    const tt = Math.max(inp.realPreform ? 0.05 : 0.2, rAt(outer0, z) - innerAt(z));
     t[i] = tt; t0[i] = tt; tPass[i] = tt;
   }
   const volumeOf = (i: number, ds: number) => {
@@ -332,7 +380,9 @@ export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
       // 2) estiramiento por conservación de volumen
       if (reduced.length) {
         const newS = new Float64Array(N);
-        if (dir >= 0) {
+        // Preforma real (.STP de rin ya formado): la base/labio trasero queda sujeto y el material fluye hacia +Z,
+        // aunque el rodillo avance hacia -Z (nunca se empuja material detrás del mandril).
+        if (dir >= 0 || inp.realPreform) {
           // base sujeta: recalcular espaciamientos desde atrás hacia adelante
           newS[0] = sN[0];
           for (let i = 1; i < N; i++) {
