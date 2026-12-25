@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="description" content="Variforma Forge: simulador visual local de flow forming de rines." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Ccircle cx='32' cy='34' r='20' fill='none' stroke='%23f97316' stroke-width='6'/%3E%3Ccircle cx='32' cy='12' r='7' fill='%23e2e8f0'/%3E%3C/svg%3E" />
+  <title>Variforma Forge · Simulador de flow forming</title>
+  <script type="module" crossorigin src="/variforma-forge/assets/index-ChEQJ6cY.js"></script>
+  <link rel="stylesheet" crossorigin href="/variforma-forge/assets/index-BLmt0Qkw.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <button id="btnMenu" class="btn icon" title="Panel de parámetros" aria-label="Panel">☰</button>
+      <div class="brand"><span class="logo">◉</span><b>Variforma Forge</b><span class="sub">Simulador visual de flow forming</span></div>
+      <div class="tabs" role="tablist">
+        <button class="btn tab active" data-view="split">2D + 3D</button>
+        <button class="btn tab" data-view="2d">Solo 2D</button>
+        <button class="btn tab" data-view="3d">Solo 3D</button>
+      </div>
+      <div class="spacer"></div>
+      <button id="btnLight" class="btn">📄 Plano claro CAD</button>
+      <div class="export">
+        <button id="btnPng" class="btn">🖼 Exportar PNG</button>
+        <button id="btnCsv" class="btn">📊 Exportar CSV</button>
+        <button id="btnDxf" class="btn">📐 Exportar DXF 1:1</button>
+      </div>
+    </header>
+    <div id="main">
+      <aside id="side">
+        <div class="side-head"><b>Parámetros</b><button id="btnCloseSide" class="btn icon" aria-label="Cerrar">✕</button></div>
+        <section>
+          <button id="btnDemo" class="btn primary wide">📋 Cargar demo</button>
+          <p class="hint">Demo sintética: mandril + preforma + NC de 4 pasadas (datos inventados).</p>
+        </section>
+        <section>
+          <h3>Modo de máquina</h3>
+          <div class="seg">
+            <button class="btn seg-btn active" data-heads="1">1 cabeza</button>
+            <button class="btn seg-btn" data-heads="2">2 cabezas</button>
+          </div>
+        </section>
+        <section>
+          <h3>Mandril</h3>
+          <div class="file-row"><label class="file-btn">📂 Cargar mandril (.STP / .STEP / .DXF)<input id="fileMandrel" type="file" /></label><button id="btnRemoveMandrel" class="btn remove" type="button" disabled title="Quitar el archivo de mandril y volver al paramétrico">🗑 Quitar</button></div>
+          <div class="status" id="stMandrel">Paramétrico (demo)</div>
+          <details><summary>Mandril paramétrico</summary>
+            <div class="grid2">
+              <label>Z base <input id="mZBase" type="number" step="0.5" /></label>
+              <label>Largo Z <input id="mLen" type="number" step="1" /></label>
+              <label>Ø base <input id="mDBase" type="number" step="0.5" /></label>
+              <label>Ø nariz <input id="mDNose" type="number" step="0.5" /></label>
+              <label>Ø escalón trasero <input id="mLipD" type="number" step="0.5" /></label>
+              <label>Largo escalón <input id="mLipLen" type="number" step="0.5" /></label>
+            </div>
+            <button id="btnMandrelParam" class="btn wide">Usar mandril paramétrico</button>
+          </details>
+          <label class="chk" id="mInnerWrap" hidden><input id="mInner" type="checkbox" /> Usar cara interior del .STP</label>
+          <div class="align-box">
+            <div class="align-row">
+              <label>ΔZ (mm) <input id="mDz" type="number" step="0.1" value="0" /></label>
+              <div class="nudges">
+                <button class="btn mini" type="button" data-nudge="mDz" data-d="-10">−10</button>
+                <button class="btn mini" type="button" data-nudge="mDz" data-d="-1">−1</button>
+                <button class="btn mini" type="button" data-nudge="mDz" data-d="1">+1</button>
+                <button class="btn mini" type="button" data-nudge="mDz" data-d="10">+10</button>
+              </div>
+            </div>
+            <div class="align-row">
+              <label class="chk"><input id="mFlip" type="checkbox" /> ↔ Voltear Z</label>
+              <button class="btn mini" type="button" id="btnAutoMandrel">🎯 Auto-alinear</button>
+            </div>
+            <label>DXF Y <select id="dxfY"><option value="diameter">Ø (diámetro)</option><option value="radius">Radio</option></select></label>
+            <div class="status" id="stAlignM"></div>
+          </div>
+        </section>
+        <section>
+          <h3>Preforma</h3>
+          <div class="file-row"><label class="file-btn">📂 Cargar preforma (.STP / .STEP / .DXF)<input id="filePreform" type="file" /></label><button id="btnRemovePreform" class="btn remove" type="button" disabled title="Quitar el archivo de preforma y volver a la paramétrica">🗑 Quitar</button></div>
+          <div class="status" id="stPreform">Paramétrica (demo)</div>
+          <details><summary>Preforma paramétrica</summary>
+            <div class="grid2">
+              <label>Z inicio <input id="pZStart" type="number" step="0.5" /></label>
+              <label>Largo inicial <input id="pLen" type="number" step="1" /></label>
+              <label>Espesor barril <input id="pT" type="number" step="0.1" /></label>
+              <label>Espesor frente <input id="pTf" type="number" step="0.1" /></label>
+            </div>
+            <button id="btnPreformParam" class="btn wide">Usar preforma paramétrica</button>
+          </details>
+          <div class="align-box">
+            <div class="align-row">
+              <label>ΔZ (mm) <input id="pDz" type="number" step="0.1" value="0" /></label>
+              <div class="nudges">
+                <button class="btn mini" type="button" data-nudge="pDz" data-d="-10">−10</button>
+                <button class="btn mini" type="button" data-nudge="pDz" data-d="-1">−1</button>
+                <button class="btn mini" type="button" data-nudge="pDz" data-d="1">+1</button>
+                <button class="btn mini" type="button" data-nudge="pDz" data-d="10">+10</button>
+              </div>
+            </div>
+            <div class="align-row">
+              <label class="chk"><input id="pFlip" type="checkbox" /> ↔ Voltear Z</label>
+              <button class="btn mini" type="button" id="btnAutoPreform">🎯 Auto-alinear</button>
+            </div>
+            <div class="status" id="stAlignP">Al cargar una preforma .STP/.DXF se alinea sola sobre el mandril.</div>
+          </div>
+        </section>
+        <section>
+          <h3>Programa NC (.NCD / .NC / .TXT)</h3>
+          <div class="file-row"><label class="file-btn">📂 Cargar programa NC<input id="fileNc" type="file" /></label><button id="btnRemoveNc" class="btn remove" type="button" disabled title="Quitar el programa NC cargado y volver al de demo">🗑 Quitar</button></div>
+          <div class="status" id="stNc">Demo sintética O9100</div>
+          <div id="passChecks" class="checks"></div>
+        </section>
+        <section id="secTailstock">
+          <h3>Contrapunto (Tailstock)</h3>
+          <label class="chk"><input id="tsActive" type="checkbox" checked /> Activo (sujeta cara frontal)</label>
+          <div class="grid2">
+            <label>Posición Z (mm) <input id="tsZ" type="number" step="0.5" /></label>
+            <label class="chk" style="align-self:end"><input id="tsAutoZ" type="checkbox" checked /> Auto (frente del mandril)</label>
+            <label>Ø plato (mm) <input id="tsD" type="number" step="1" /></label>
+            <label class="chk" style="align-self:end"><input id="tsAutoD" type="checkbox" checked /> Auto (Ø proporcional)</label>
+            <label>Espesor (mm) <input id="tsT" type="number" step="1" value="40" /></label>
+          </div>
+          <label>Lado fijo / flujo <select id="tsSide" class="wide">
+            <option value="auto">Auto (según sentido de las pasadas)</option>
+            <option value="front">Frente +Z sujeto por contrapunto → flujo hacia −Z</option>
+            <option value="back">Base trasera −Z sujeta → flujo hacia +Z</option>
+          </select></label>
+          <div class="status" id="stTail"></div>
+        </section>
+        <section>
+          <h3>Herramientas y offsets F2</h3>
+          <table id="toolTable" class="tools"><thead><tr><th>Herr.</th><th>R nariz</th><th>F2 X (Ø)</th><th>F2 Z</th></tr></thead><tbody></tbody></table>
+          <p class="hint">X, Z del NC = centro del radio de nariz. F2 X en diámetro.</p>
+        </section>
+        <section>
+          <h3>Material y proceso</h3>
+          <label>Aleación <select id="alloy"></select></label>
+          <div class="grid2">
+            <label>Temperatura (°C) <input id="temp" type="number" step="5" value="280" /></label>
+            <label>K (MPa) <input id="alloyK" type="number" step="1" /></label>
+            <label>n <input id="alloyN" type="number" step="0.01" /></label>
+            <label>ε₀ <input id="alloyE0" type="number" step="0.001" /></label>
+          </div>
+          <div class="grid2">
+            <label>Máx. red. por pasada (%) <input id="limPass" type="number" step="1" value="45" /></label>
+            <label>Máx. red. acumulada (%) <input id="limTotal" type="number" step="1" value="70" /></label>
+          </div>
+        </section>
+        <section>
+          <h3>Mapa de calor</h3>
+          <select id="heat" class="wide">
+            <option value="stress">Esfuerzo / Estrés (MPa)</option>
+            <option value="reduction">Reducción (%)</option>
+            <option value="strain">Deformación plástica (ε)</option>
+            <option value="thickness">Espesor (mm)</option>
+            <option value="risk">Riesgo / Contacto</option>
+          </select>
+          <label class="chk"><input id="showPreform" type="checkbox" checked /> Ver preforma inicial (punteada)</label>
+        </section>
+        <section>
+          <h3>Alertas</h3>
+          <ul id="alerts" class="alerts"><li class="ok">Sin alertas</li></ul>
+          <div class="status" id="stCalc"></div>
+        </section>
+        <p class="hint privacy">🔒 Todo se procesa localmente en tu navegador. Ningún archivo se sube a servidores.</p>
+      </aside>
+      <div id="backdrop"></div>
+      <main id="views" data-view="split">
+        <div id="pane2d" class="pane"><canvas id="c2d"></canvas><button class="btn mini fit" data-fit="2d" title="Reencuadrar (doble clic)">⛶</button></div>
+        <div id="pane3d" class="pane">
+          <div id="c3d"></div>
+          <div id="fallback3d" class="fallback" hidden></div>
+          <div class="cuts">
+            <button class="btn mini cut active" data-cut="360">360°</button>
+            <button class="btn mini cut" data-cut="270">270°</button>
+            <button class="btn mini cut" data-cut="180">180°</button>
+            <button class="btn mini fit" data-fit="3d" title="Reencuadrar">⛶</button>
+          </div>
+          <div class="pane-title">3D · rin revolucionado</div>
+        </div>
+      </main>
+    </div>
+    <footer id="player">
+      <div class="controls">
+        <button id="btnPlay" class="btn primary">▶ Play</button>
+        <div class="seg speeds">
+          <button class="btn seg-btn" data-speed="0.5">0.5×</button>
+          <button class="btn seg-btn active" data-speed="1">1×</button>
+          <button class="btn seg-btn" data-speed="2">2×</button>
+        </div>
+        <input id="slider" type="range" min="0" max="100" value="0" step="1" aria-label="Avance" />
+        <span id="frameLbl" class="mono">0 / 0</span>
+      </div>
+      <div class="controls passes" id="passBtns"></div>
+      <div class="cards" id="cards"></div>
+      <div class="force"><canvas id="cForce"></canvas></div>
+    </footer>
+  </div>
+  <div id="toast" hidden></div>
+</body>
+</html>
