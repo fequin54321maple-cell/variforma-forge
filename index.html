@@ -42,7 +42,7 @@
         </section>
         <section>
           <h3>Mandril</h3>
-          <label class="file-btn">📂 Cargar mandril (.STP / .STEP / .DXF)<input id="fileMandrel" type="file" /></label>
+          <div class="file-row"><label class="file-btn">📂 Cargar mandril (.STP / .STEP / .DXF)<input id="fileMandrel" type="file" /></label><button id="btnRemoveMandrel" class="btn remove" type="button" disabled title="Quitar el archivo de mandril y volver al paramétrico">🗑 Quitar</button></div>
           <div class="status" id="stMandrel">Paramétrico (demo)</div>
           <details><summary>Mandril paramétrico</summary>
             <div class="grid2">
@@ -76,7 +76,7 @@
         </section>
         <section>
           <h3>Preforma</h3>
-          <label class="file-btn">📂 Cargar preforma (.STP / .STEP / .DXF)<input id="filePreform" type="file" /></label>
+          <div class="file-row"><label class="file-btn">📂 Cargar preforma (.STP / .STEP / .DXF)<input id="filePreform" type="file" /></label><button id="btnRemovePreform" class="btn remove" type="button" disabled title="Quitar el archivo de preforma y volver a la paramétrica">🗑 Quitar</button></div>
           <div class="status" id="stPreform">Paramétrica (demo)</div>
           <details><summary>Preforma paramétrica</summary>
             <div class="grid2">
@@ -106,9 +106,26 @@
         </section>
         <section>
           <h3>Programa NC (.NCD / .NC / .TXT)</h3>
-          <label class="file-btn">📂 Cargar programa NC<input id="fileNc" type="file" /></label>
+          <div class="file-row"><label class="file-btn">📂 Cargar programa NC<input id="fileNc" type="file" /></label><button id="btnRemoveNc" class="btn remove" type="button" disabled title="Quitar el programa NC cargado y volver al de demo">🗑 Quitar</button></div>
           <div class="status" id="stNc">Demo sintética O9100</div>
           <div id="passChecks" class="checks"></div>
+        </section>
+        <section id="secTailstock">
+          <h3>Contrapunto (Tailstock)</h3>
+          <label class="chk"><input id="tsActive" type="checkbox" checked /> Activo (sujeta cara frontal)</label>
+          <div class="grid2">
+            <label>Posición Z (mm) <input id="tsZ" type="number" step="0.5" /></label>
+            <label class="chk" style="align-self:end"><input id="tsAutoZ" type="checkbox" checked /> Auto (frente del mandril)</label>
+            <label>Ø plato (mm) <input id="tsD" type="number" step="1" /></label>
+            <label class="chk" style="align-self:end"><input id="tsAutoD" type="checkbox" checked /> Auto (Ø proporcional)</label>
+            <label>Espesor (mm) <input id="tsT" type="number" step="1" value="40" /></label>
+          </div>
+          <label>Lado fijo / flujo <select id="tsSide" class="wide">
+            <option value="auto">Auto (según sentido de las pasadas)</option>
+            <option value="front">Frente +Z sujeto por contrapunto → flujo hacia −Z</option>
+            <option value="back">Base trasera −Z sujeta → flujo hacia +Z</option>
+          </select></label>
+          <div class="status" id="stTail"></div>
         </section>
         <section>
           <h3>Herramientas y offsets F2</h3>

@@ -34,9 +34,11 @@ export function zRange(p: P2[]): { z0: number; z1: number } {
 }
 
 /** Convierte una nube de puntos en función r(z): para cada z toma el radio indicado. */
-export function toFunction(pts: P2[], pick: "max" | "min", step = 0.25): P2[] {
+export function toFunction(pts: P2[], pick: "max" | "min", step = 0.25, ordered = false): P2[] {
   if (pts.length < 2) return pts.slice();
-  const dense = densify(orderChain(pts), 0.1);
+  // ordered=true: respeta el orden original de la polilínea (contornos cerrados de mandril con cara frontal
+  // que regresa hacia el eje); ordenar por z conectaría la pared exterior con el regreso interior y crearía una zanja.
+  const dense = densify(ordered ? pts.slice() : orderChain(pts), 0.1);
   const { z0, z1 } = zRange(dense);
   const n = Math.max(2, Math.ceil((z1 - z0) / step));
   const bins: number[] = new Array(n + 1).fill(NaN);
@@ -108,6 +110,46 @@ export function profileFromStep(text: string, role: ProfileRole, a: AlignOpts, n
 }
 
 /** Lee un DXF 1:1 (por defecto X_dxf = Z, Y_dxf = ØX) y devuelve todas sus polilíneas en (z, r). */
+/**
+ * Envolvente exterior de un mandril DXF siguiendo el orden real del contorno.
+ * Además recorta el perfil de trabajo del barril cuando el contorno cerrado baja hacia el eje (R → 0)
+ * por la cara frontal/disco: esa bajada y el regreso interior no son superficie de apoyo del barril.
+ */
+export function mandrelEnvelope(poly: P2[]): P2[] {
+  const pts = poly.map((p) => ({ z: p.z, r: Math.abs(p.r) }));
+  const env = toFunction(pts, "max", 0.25, true);
+  return trimMandrelToBarrel(env);
+}
+
+/**
+ * Recorta una envolvente de mandril si presenta una caída brusca de radio (zanja) seguida de una subida
+ * hacia la nariz/disco frontal: se conserva el barril hasta la cara de apoyo del disco y se continúa
+ * con el frente sin hundir la malla en la hendidura.
+ */
+export function trimMandrelToBarrel(env: P2[]): P2[] {
+  if (env.length < 6) return env;
+  const rMax = Math.max(...env.map((p) => p.r));
+  // buscar caída fuerte (> 25 % del radio máx.) respecto al máximo previo, en la mitad delantera
+  let drop = -1;
+  let runMax = 0;
+  for (let i = 0; i < env.length; i++) {
+    runMax = Math.max(runMax, env[i].r);
+    if (i > env.length * 0.4 && env[i].r < runMax - 0.25 * rMax) { drop = i; break; }
+  }
+  if (drop < 0) return env;
+  // ¿vuelve a subir después (nariz/disco)?
+  let rise = -1;
+  for (let i = drop; i < env.length; i++) if (env[i].r > runMax - 0.12 * rMax) { rise = i; break; }
+  const out = env.slice(0, drop);
+  const a = out[out.length - 1];
+  if (rise > 0) {
+    const b = env[rise];
+    out.push({ z: b.z, r: a.r + (b.r - a.r) });
+    for (let i = rise + 1; i < env.length; i++) out.push(env[i]);
+  }
+  return out.length > 3 ? out : env;
+}
+
 export function dxfPolylines(text: string, a: AlignOpts): P2[][] {
   const ents = parseDxf(text);
   const polys: P2[][] = [];
@@ -124,7 +166,7 @@ export function profileFromDxf(text: string, role: ProfileRole, a: AlignOpts, na
   const warnings: string[] = [];
   const all = polys.flat().map((p) => ({ z: p.z, r: Math.abs(p.r) }));
   if (role === "mandrel") {
-    const env = toFunction(all, "max");
+    const env = polys.length === 1 ? mandrelEnvelope(polys[0]) : toFunction(all, "max");
     return { work: { pts: applyAlign(env, a), source: name, warnings } };
   }
   // preforma: si hay dos niveles de radio (interior y exterior) se separan

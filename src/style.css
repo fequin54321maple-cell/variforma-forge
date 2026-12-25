@@ -117,3 +117,10 @@ body.light .pane-title { color: #111827; }
 .nudges { display: flex; gap: 3px; }
 .nudges .btn { padding: 4px 6px; min-width: 30px; }
 [hidden] { display: none !important; }
+
+.file-row { display: flex; gap: 6px; align-items: stretch; }
+.file-row .file-btn { flex: 1 1 auto; min-width: 0; }
+.btn.remove { flex: 0 0 auto; border-color: #b91c1c; color: #fecaca; background: #3b1216; font-weight: 600; padding: 6px 9px; }
+.btn.remove:hover:not(:disabled) { border-color: #f87171; background: #5b1a1f; }
+.btn.remove:disabled { opacity: .38; cursor: not-allowed; }
+body.light .btn.remove { background: #fee2e2; color: #991b1b; border-color: #dc2626; }

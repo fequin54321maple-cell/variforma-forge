@@ -29,6 +29,7 @@ const state = {
   preInner: [] as P2[] | undefined,
   ncText: demoNc(),
   ncName: "Demo sintética O9100",
+  ncLoaded: false,
   nc: null as NcProgramSim | null,
   tools: {} as ToolTable,
   enabled: new Set<number>(),
@@ -236,7 +237,16 @@ function recompute(keepProgress = false) {
   const t0 = performance.now();
   try {
     state.result = solveForge(
-      { mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc, realPreform: state.preformSrc.kind !== "param" },
+      {
+        mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc, realPreform: state.preformSrc.kind !== "param",
+        tailstock: {
+          active: $<HTMLInputElement>("tsActive").checked,
+          z: $<HTMLInputElement>("tsAutoZ").checked ? null : num("tsZ", NaN),
+          diameter: $<HTMLInputElement>("tsAutoD").checked ? null : num("tsD", NaN),
+          thickness: num("tsT", 40),
+          fixedSide: ($<HTMLSelectElement>("tsSide").value as "auto" | "front" | "back"),
+        },
+      },
       {
         ...DEFAULT_SOLVER, alloy: state.alloy, tempC: state.tempC, heads: state.heads, tools: state.tools,
         enabledPasses: state.enabled, maxPassReduction: num("limPass", 45), maxTotalReduction: num("limTotal", 70),
@@ -255,6 +265,17 @@ function recompute(keepProgress = false) {
   setStatus("stCalc", "Cálculo: " + res.calcMs.toFixed(0) + " ms · " + res.snapshots.length + " fotogramas · " + res.nodeCount + " nodos · total " + (performance.now() - t0).toFixed(0) + " ms");
   renderPassButtons();
   renderAlerts();
+  updateRemoveButtons();
+  {
+    const ts = res.tailstock;
+    if ($<HTMLInputElement>("tsAutoZ").checked) $<HTMLInputElement>("tsZ").value = ts.z.toFixed(1);
+    if ($<HTMLInputElement>("tsAutoD").checked) $<HTMLInputElement>("tsD").value = ts.diameter.toFixed(0);
+    $<HTMLInputElement>("tsZ").disabled = $<HTMLInputElement>("tsAutoZ").checked;
+    $<HTMLInputElement>("tsD").disabled = $<HTMLInputElement>("tsAutoD").checked;
+    setStatus("stTail", !ts.active ? "Contrapunto desactivado." : ts.holding
+      ? "Sujeta el frente en Z " + ts.z.toFixed(1) + " mm · flujo hacia −Z (labio trasero)."
+      : "Visible en Z " + ts.z.toFixed(1) + " mm · base trasera sujeta, flujo hacia +Z.");
+  }
   const fk = [state.mandrel[0]?.z.toFixed(2), state.mandrel[state.mandrel.length - 1]?.z.toFixed(2), res.preformOuter0[0]?.z.toFixed(2), res.preformOuter0[res.preformOuter0.length - 1]?.z.toFixed(2), state.heads].join("|");
   const changed = fk !== state.fitKey;
   state.fitKey = fk;
@@ -395,7 +416,7 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
       const text = await readFile(f);
       const k = kindOf(f.name, text);
       if (role === "nc") {
-        state.ncText = text; state.ncName = f.name; parseNc();
+        state.ncText = text; state.ncName = f.name; state.ncLoaded = true; parseNc();
       } else {
         if (k === "nc") throw new Error("Formato no reconocido: usa .STP, .STEP o .DXF");
         const loaded: Loaded = { kind: k, text, name: f.name };
@@ -425,6 +446,45 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
     }
     inp.value = "";
   });
+}
+
+function updateRemoveButtons() {
+  $<HTMLButtonElement>("btnRemoveMandrel").disabled = state.mandrelSrc.kind === "param";
+  $<HTMLButtonElement>("btnRemovePreform").disabled = state.preformSrc.kind === "param";
+  $<HTMLButtonElement>("btnRemoveNc").disabled = !state.ncLoaded;
+}
+
+function removeMandrel() {
+  state.mandrelSrc = { kind: "param", name: "Paramétrico" };
+  setDz("mDz", 0); $<HTMLInputElement>("mFlip").checked = false;
+  $<HTMLInputElement>("mInner").checked = false; $("mInnerWrap").hidden = true;
+  $<HTMLInputElement>("fileMandrel").value = "";
+  setStatus("stAlignM", "");
+  if (state.preformSrc.kind !== "param" && !state.preformManual) autoAlignPreform(false);
+  recompute();
+  refitViews();
+  toast("Mandril quitado: se usa el mandril paramétrico.");
+}
+function removePreform() {
+  state.preformSrc = { kind: "param", name: "Paramétrica" };
+  setDz("pDz", 0); $<HTMLInputElement>("pFlip").checked = false;
+  $<HTMLInputElement>("filePreform").value = "";
+  state.preformManual = false;
+  state.rawPreOuter = null; state.rawPreInner = null;
+  setStatus("stAlignP", "Preforma paramétrica sobre el mandril actual.");
+  recompute();
+  refitViews();
+  toast("Preforma quitada: se usa la preforma paramétrica sobre el mandril.");
+}
+function removeNc() {
+  state.ncText = demoNc(); state.ncName = "Demo sintética O9100"; state.ncLoaded = false; state.ncLoaded = false;
+  $<HTMLInputElement>("fileNc").value = "";
+  state.tools = {};
+  parseNc();
+  if (state.preformSrc.kind !== "param" && !state.preformManual) autoAlignPreform(false);
+  recompute();
+  refitViews();
+  toast("Programa NC quitado: se usa el programa de demo.");
 }
 
 function loadDemo() {
@@ -550,6 +610,11 @@ function bindUI() {
     state.preformSrc = { kind: "param", name: "Paramétrica" };
     recompute();
   };
+  $("btnRemoveMandrel").onclick = () => removeMandrel();
+  $("btnRemovePreform").onclick = () => removePreform();
+  $("btnRemoveNc").onclick = () => removeNc();
+  for (const id of ["tsActive", "tsAutoZ", "tsAutoD", "tsSide"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
+  for (const id of ["tsZ", "tsD", "tsT"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
   bindFile("fileMandrel", "mandrel");
   bindFile("filePreform", "preform");
   bindFile("fileNc", "nc");

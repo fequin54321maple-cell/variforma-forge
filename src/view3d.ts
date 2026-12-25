@@ -26,6 +26,8 @@ export class View3D {
   private rollers: THREE.Group[] = [];
   private rimKey = "";
   private mandrelKey = "";
+  private tail: THREE.Group | null = null;
+  private tailKey = "";
   private fitted = false;
   container: HTMLElement;
   fallback: HTMLElement;
@@ -76,6 +78,7 @@ export class View3D {
     this.buildMandrel(s);
     this.buildRim(s);
     this.buildRollers(s);
+    this.buildTailstock(s);
     if (!this.fitted) this.fit();
     this.render();
   }
@@ -89,6 +92,8 @@ export class View3D {
     const sn = s.snap;
     for (let i = 0; i < sn.z.length; i++) acc(sn.z[i], sn.rm[i] + sn.t[i]);
     if (sn.roller) acc(sn.roller.z, sn.roller.r + sn.nose);
+    const ts = s.result.tailstock;
+    if (ts && ts.active) { acc(ts.z, ts.diameter / 2); acc(ts.z + ts.thickness * 1.9, ts.diameter / 2); }
     if (!Number.isFinite(zMin)) { zMin = 0; zMax = 200; }
     const cz = (zMin + zMax) / 2;
     const span = Math.max(rMax * 2, zMax - zMin);
@@ -115,6 +120,59 @@ export class View3D {
     const mat = new THREE.MeshStandardMaterial({ color: s.light ? 0x9ca3af : 0x64748b, metalness: 0.75, roughness: 0.35, side: THREE.DoubleSide });
     this.mandrel = new THREE.Mesh(geo, mat);
     this.scene.add(this.mandrel);
+  }
+
+  private buildTailstock(s: View3DState) {
+    const ts = s.result.tailstock;
+    const key = [ts?.active, ts?.z, ts?.diameter, ts?.thickness, s.cut, s.light].join("|");
+    if (key === this.tailKey) return;
+    this.tailKey = key;
+    if (this.tail) {
+      this.scene.remove(this.tail);
+      this.tail.traverse((o) => { const m = o as THREE.Mesh; if (m.geometry) m.geometry.dispose(); });
+      this.tail = null;
+    }
+    if (!ts || !ts.active) return;
+    const g = new THREE.Group();
+    const R = ts.diameter / 2;
+    const theta = (s.cut * Math.PI) / 180;
+    const segs = s.cut === 360 ? 96 : s.cut === 270 ? 72 : 48;
+    // LatheGeometry: phi empieza en +Z local; tras rotateX(90°) el ángulo queda igual que en el rin (hueco hacia -Y)
+    const phiStart = Math.PI / 2 - theta / 2;
+    const mat = new THREE.MeshStandardMaterial({ color: s.light ? 0x60a5fa : 0x3b82f6, metalness: 0.85, roughness: 0.28, side: THREE.DoubleSide });
+    const matShaft = new THREE.MeshStandardMaterial({ color: s.light ? 0x93c5fd : 0x1d4ed8, metalness: 0.8, roughness: 0.35, side: THREE.DoubleSide });
+    const plate = new THREE.CylinderGeometry(R, R, ts.thickness, segs, 1, false, phiStart, theta);
+    plate.rotateX(Math.PI / 2);
+    const pm = new THREE.Mesh(plate, mat);
+    pm.position.z = ts.z + ts.thickness / 2;
+    g.add(pm);
+    const shaftLen = ts.thickness * 0.9;
+    const rs = Math.max(8, R * 0.22);
+    const shaft = new THREE.CylinderGeometry(rs, rs, shaftLen, segs, 1, false, phiStart, theta);
+    shaft.rotateX(Math.PI / 2);
+    const sm = new THREE.Mesh(shaft, matShaft);
+    sm.position.z = ts.z + ts.thickness + shaftLen / 2;
+    g.add(sm);
+    if (s.cut !== 360) {
+      // tapas del corte para que el plato se vea sólido
+      const capMat = new THREE.MeshStandardMaterial({ color: s.light ? 0x3b82f6 : 0x2563eb, metalness: 0.6, roughness: 0.4, side: THREE.DoubleSide });
+      for (const k of [0, 1]) {
+        const a = Math.PI / 2 - theta / 2 + theta * k;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const mk = (rad: number, za: number, zb: number) => {
+          const pos = [0, 0, za, rad * ca, rad * sa, za, rad * ca, rad * sa, zb, 0, 0, zb];
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+          geo.setIndex([0, 1, 2, 0, 2, 3]);
+          geo.computeVertexNormals();
+          return new THREE.Mesh(geo, capMat);
+        };
+        g.add(mk(R, ts.z, ts.z + ts.thickness));
+        g.add(mk(rs, ts.z + ts.thickness, ts.z + ts.thickness + shaftLen));
+      }
+    }
+    this.tail = g;
+    this.scene.add(g);
   }
 
   private buildRim(s: View3DState) {

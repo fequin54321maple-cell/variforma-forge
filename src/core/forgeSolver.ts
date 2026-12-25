@@ -94,6 +94,7 @@ export interface ForgeResult {
   nodeCount: number;
   maxForce: number;
   notes: string[];
+  tailstock: TailstockState;
 }
 
 interface Station { s: number; z: number; r: number; tz: number; tr: number; nz: number; nr: number }
@@ -176,6 +177,28 @@ export interface SolverInput {
   nc: NcProgramSim;
   /** Preforma real (.STP/.DXF): espesor inicial = cara exterior − mandril, solo sobre el mandril. */
   realPreform?: boolean;
+  /** Contrapunto (tailstock). */
+  tailstock?: TailstockInput;
+}
+
+export interface TailstockInput {
+  active: boolean;
+  /** Posición Z manual (cara de contacto); null = Auto. */
+  z: number | null;
+  /** Ø plato manual; null = Auto. */
+  diameter: number | null;
+  thickness: number;
+  /** Lado fijo: auto = según sentido de las pasadas. */
+  fixedSide: "auto" | "front" | "back";
+}
+
+export interface TailstockState {
+  active: boolean;
+  z: number;          // cara de contacto (lado del rin)
+  diameter: number;
+  thickness: number;
+  fixedSide: "front" | "back"; // front = +Z sujeto por el contrapunto, flujo hacia -Z
+  holding: boolean;   // el contrapunto sujeta realmente el extremo +Z
 }
 
 export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
@@ -284,6 +307,23 @@ export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
     samples.push({ z: e.z, r: e.r + 25, pass: p.id, tool: p.tool, R, rapid: true, block: null, f: fs.f, rpm: fs.s });
   }
 
+  // ---- Contrapunto / lado fijo ----
+  const tsIn: TailstockInput = inp.tailstock || { active: false, z: null, diameter: null, thickness: 40, fixedSide: "auto" };
+  let negDir = 0, posDir = 0;
+  for (const p of passesAll) { if (opt.enabledPasses && !opt.enabledPasses.has(p.id)) continue; if ((passDir.get(p.id) || 1) < 0) negDir++; else posDir++; }
+  let fixedSide: "front" | "back";
+  if (tsIn.fixedSide === "front" || tsIn.fixedSide === "back") fixedSide = tsIn.fixedSide;
+  else fixedSide = negDir > posDir ? "front" : "back";
+  const holdFront = tsIn.active && fixedSide === "front";
+  const mandMaxR = Math.max(...mand.map((q) => q.r));
+  const tsZAuto = zMandrelMax;
+  const tsZ = tsIn.z != null && Number.isFinite(tsIn.z) ? tsIn.z : tsZAuto;
+  const tsD = tsIn.diameter != null && tsIn.diameter > 1 ? tsIn.diameter : Math.round(2 * mandMaxR * 0.8);
+  const tailstock: TailstockState = { active: tsIn.active, z: tsZ, diameter: tsD, thickness: Math.max(2, tsIn.thickness || 40), fixedSide, holding: holdFront };
+  if (tsIn.active) notes.push(holdFront
+    ? "Contrapunto activo: sujeta el frente (+Z) en Z " + tsZ.toFixed(1) + "; el material fluye hacia -Z (base trasera / labio)."
+    : "Contrapunto visible en Z " + tsZ.toFixed(1) + "; lado fijo: base trasera (-Z), flujo hacia +Z.");
+
   const alerts: Alert[] = [];
   const alertKeys = new Set<string>();
   const addAlert = (a: Alert) => { const k = a.kind + ":" + a.pass; if (!alertKeys.has(k)) { alertKeys.add(k); alerts.push(a); } };
@@ -382,7 +422,18 @@ export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
         const newS = new Float64Array(N);
         // Preforma real (.STP de rin ya formado): la base/labio trasero queda sujeto y el material fluye hacia +Z,
         // aunque el rodillo avance hacia -Z (nunca se empuja material detrás del mandril).
-        if (dir >= 0 || inp.realPreform) {
+        if (holdFront) {
+          // Contrapunto sujeta el frente (+Z): tope rígido, el material fluye hacia -Z.
+          const sTs = curve.sOfZ(tsZ);
+          newS[N - 1] = Math.min(sN[N - 1], sTs);
+          for (let i = N - 2; i >= 0; i--) {
+            const dsOld = sN[i + 1] - sN[i];
+            const st = curve.at((sN[i] + sN[i + 1]) / 2);
+            const rMid = st.r + t[i] / 2;
+            const dsNew = vol[i] / (2 * Math.PI * Math.max(1, rMid) * Math.max(opt.minThickness, t[i]));
+            newS[i] = newS[i + 1] - Math.max(dsOld, dsNew);
+          }
+        } else if (dir >= 0 || inp.realPreform) {
           // base sujeta: recalcular espaciamientos desde atrás hacia adelante
           newS[0] = sN[0];
           for (let i = 1; i < N; i++) {
@@ -407,6 +458,10 @@ export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
           }
         }
         for (let i = 0; i < N; i++) sN[i] = newS[i];
+      }
+      if (holdFront) {
+        const sTs = curve.sOfZ(tsZ);
+        for (let i = 0; i < N; i++) if (sN[i] > sTs) sN[i] = sTs - (N - 1 - i) * 1e-4;
       }
       // 3) fuerzas
       if (nContact > 0) {
@@ -460,12 +515,19 @@ export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
   for (const p of passFrames) if (p.startFrame < 0) { p.startFrame = snapshots.length - 1; p.endFrame = snapshots.length - 1; }
   const last = snapshots[snapshots.length - 1];
   last.progress = 1;
+  // Si el contrapunto no sujeta el frente (base trasera fija, flujo hacia +Z), se dibuja justo detrás
+  // del extremo libre final para no atravesar el material estirado (demo hacia adelante).
+  if (tsIn.active && !holdFront && !(tsIn.z != null && Number.isFinite(tsIn.z))) {
+    let zFree = zMandrelMax;
+    for (const sn of snapshots) zFree = Math.max(zFree, sn.z[sn.z.length - 1]);
+    tailstock.z = Math.ceil((zFree + 3) * 10) / 10;
+  }
   const maxForce = snapshots.reduce((m, s) => Math.max(m, s.force), 0);
   const preformInner0: P2[] = [];
   for (let i = 0; i < N; i++) { const z = zP0 + ((zP1 - zP0) * i) / (N - 1); preformInner0.push({ z, r: innerAt(z) }); }
   return {
     snapshots, passes: passFrames, alerts, mandrel: inp.mandrel, preformOuter0: outer0, preformInner0,
-    length0, thickness0, calcMs: performance.now() - tStart, nodeCount: N, maxForce, notes,
+    length0, thickness0, calcMs: performance.now() - tStart, nodeCount: N, maxForce, notes, tailstock,
   };
 }
 

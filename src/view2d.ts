@@ -107,6 +107,8 @@ export class View2D {
       if (s.roller) acc(s.roller.z, s.roller.r + s.nose);
     }
     for (let i = 0; i < snap.z.length; i++) rMax = Math.max(rMax, snap.rm[i] + snap.t[i]);
+    const ts = result.tailstock;
+    if (ts && ts.active) { acc(ts.z, ts.diameter / 2); acc(ts.z + ts.thickness, ts.diameter / 2); rMax = Math.max(rMax, ts.diameter / 2); }
     zMin -= 12; zMax += 12;
     const two = heads === 2;
     const rLo = two ? -(rMax + 30) : -Math.max(12, rMax * 0.08);
@@ -147,6 +149,7 @@ export class View2D {
 
     const sides: (1 | -1)[] = two ? [1, -1] : [1];
     for (const sg of sides) this.drawSide(sg, X, Y, sc, th, st);
+    if (ts && ts.active) this.drawTailstock(X, Y, th, st, two);
 
     // escala de colores
     this.drawLegend(w, h, th, st);
@@ -185,6 +188,45 @@ export class View2D {
     // título
     ctx.fillStyle = th.text; ctx.font = "600 12px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "top";
     ctx.fillText("2D · sección Z–R · " + snap.passLabel + (snap.rollerActive ? " (conformando)" : ""), ml, 6);
+  }
+
+  private drawTailstock(X: (z: number) => number, Y: (r: number) => number, th: Theme, st: View2DState, two: boolean) {
+    const ctx = this.ctx;
+    const ts = st.result.tailstock;
+    const R = ts.diameter / 2;
+    const z0 = ts.z, z1 = ts.z + ts.thickness;
+    const fill = st.light ? "#dbeafe" : "#1e3a5f";
+    const hatch = st.light ? "#3b82f6" : "#60a5fa";
+    const edge = st.light ? "#1d4ed8" : "#93c5fd";
+    const rLo = two ? -R : 0;
+    const x0 = X(z0), x1 = X(z1), yTop = Y(R), yBot = Y(rLo);
+    ctx.save();
+    ctx.fillStyle = fill;
+    ctx.fillRect(Math.min(x0, x1), yTop, Math.abs(x1 - x0), yBot - yTop);
+    ctx.beginPath(); ctx.rect(Math.min(x0, x1), yTop, Math.abs(x1 - x0), yBot - yTop); ctx.clip();
+    ctx.strokeStyle = hatch; ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    const h = this.canvas.clientHeight;
+    for (let x = Math.min(x0, x1) - h; x < Math.max(x0, x1) + h; x += 7) { ctx.moveTo(x, yBot); ctx.lineTo(x + (yBot - yTop), yTop); }
+    ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = edge; ctx.lineWidth = 1.8;
+    ctx.strokeRect(Math.min(x0, x1), yTop, Math.abs(x1 - x0), yBot - yTop);
+    // cara de contacto resaltada
+    ctx.strokeStyle = ts.holding ? "#f59e0b" : edge; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(x0, yTop); ctx.lineTo(x0, yBot); ctx.stroke();
+    // eje corto hacia atrás (+Z)
+    ctx.strokeStyle = edge; ctx.lineWidth = 1.4;
+    const rs = Math.min(R * 0.22, 40);
+    ctx.strokeRect(Math.min(x1, X(z1 + ts.thickness * 0.9)), Y(rs), Math.abs(X(z1 + ts.thickness * 0.9) - x1), Y(-rs) - Y(rs) > 0 && two ? Y(-rs) - Y(rs) : Y(two ? -rs : 0) - Y(rs));
+    ctx.font = "600 11px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+    const lbl = "Contrapunto (Tailstock)";
+    const lw = ctx.measureText(lbl).width;
+    const lx = (x0 + x1) / 2;
+    ctx.fillStyle = st.light ? "rgba(255,255,255,.85)" : "rgba(11,18,32,.85)";
+    ctx.fillRect(lx - lw / 2 - 3, yTop - 18, lw + 6, 16);
+    ctx.fillStyle = edge;
+    ctx.fillText(lbl, lx, yTop - 4);
   }
 
   private drawSide(sg: 1 | -1, X: (z: number) => number, Y: (r: number) => number, sc: number, th: Theme, st: View2DState) {
