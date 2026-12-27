@@ -102,6 +102,7 @@ export class View2D {
     const acc = (z: number, r: number) => { zMin = Math.min(zMin, z); zMax = Math.max(zMax, z); rMax = Math.max(rMax, r); };
     for (const p of result.mandrel) acc(p.z, p.r);
     for (const p of result.preformOuter0) acc(p.z, p.r);
+    if (result.dxfContour) for (const p of result.dxfContour.outer) acc(p.z, p.r);
     for (const s of result.snapshots) {
       acc(s.z[0], 0); acc(s.z[s.z.length - 1], 0);
       if (s.roller) acc(s.roller.z, s.roller.r + s.nose);
@@ -253,7 +254,19 @@ export class View2D {
     ctx.strokeStyle = th.mandrel; ctx.lineWidth = 1.6; ctx.stroke();
 
     // preforma inicial punteada
-    if (st.showPreform) {
+    if (st.showPreform && result.dxfContour) {
+      const c = result.dxfContour;
+      ctx.save();
+      ctx.setLineDash([5, 4]); ctx.strokeStyle = th.preform; ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      c.outer.forEach((p, i) => (i ? ctx.lineTo(X(p.z), YY(p.r)) : ctx.moveTo(X(p.z), YY(p.r))));
+      if (c.inner && c.inner.length) {
+        for (let i = c.inner.length - 1; i >= 0; i--) ctx.lineTo(X(c.inner[i].z), YY(c.inner[i].r));
+        ctx.closePath();
+      }
+      ctx.stroke();
+      ctx.restore();
+    } else if (st.showPreform) {
       ctx.save();
       ctx.setLineDash([5, 4]); ctx.strokeStyle = th.preform; ctx.lineWidth = 1.2;
       ctx.beginPath();

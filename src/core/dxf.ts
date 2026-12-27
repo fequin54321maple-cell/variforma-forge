@@ -4,6 +4,8 @@ export interface DxfPt {
 }
 
 export interface DxfEntity {
+  closed?: boolean;
+  layer?: string;
   kind: "line" | "arc" | "circle" | "poly";
   pts: DxfPt[];
 }
@@ -109,7 +111,7 @@ export function parseDxf(text: string): DxfEntity[] {
     }
     if (type === "CIRCLE") {
       return {
-        entity: { kind: "circle", pts: sampleArc(first(10), first(20), Math.abs(first(40)), 0, 360, true) },
+        entity: { kind: "circle", closed: true, pts: sampleArc(first(10), first(20), Math.abs(first(40)), 0, 360, true) },
         next: j,
       };
     }
@@ -132,7 +134,7 @@ export function parseDxf(text: string): DxfEntity[] {
         if (pts.length) seg.shift();
         pts.push(...seg);
       }
-      return { entity: pts.length ? { kind: "poly", pts } : null, next: j };
+      return { entity: pts.length ? { kind: "poly", pts, closed, layer: fields[8]?.[0] } : null, next: j };
     }
     if (type === "POLYLINE") {
       const verts: DxfPt[] = [];
@@ -156,7 +158,7 @@ export function parseDxf(text: string): DxfEntity[] {
         }
         k++;
       }
-      return { entity: verts.length ? { kind: "poly", pts: verts } : null, next: k };
+      return { entity: verts.length ? { kind: "poly", pts: verts, closed: (first(70) & 1) === 1, layer: fields[8]?.[0] } : null, next: k };
     }
     return { entity: null, next: j };
   };

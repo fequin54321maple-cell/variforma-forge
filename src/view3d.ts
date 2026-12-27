@@ -89,6 +89,7 @@ export class View3D {
     const acc = (z: number, r: number) => { rMax = Math.max(rMax, r); zMin = Math.min(zMin, z); zMax = Math.max(zMax, z); };
     for (const p of s.result.mandrel) acc(p.z, p.r);
     for (const p of s.result.preformOuter0) acc(p.z, p.r);
+    if (s.result.dxfContour) for (const p of s.result.dxfContour.outer) acc(p.z, p.r);
     const sn = s.snap;
     for (let i = 0; i < sn.z.length; i++) acc(sn.z[i], sn.rm[i] + sn.t[i]);
     if (sn.roller) acc(sn.roller.z, sn.roller.r + sn.nose);

@@ -3,6 +3,7 @@
 import { type P2, densify } from "./geom";
 import { extractStepProfile } from "./step";
 import { parseDxf } from "./dxf";
+import { sectionDxf } from "./dxfSection";
 
 export interface ZRProfile {
   pts: P2[]; // ordenados por z ascendente, z estrictamente creciente
@@ -161,23 +162,48 @@ export function dxfPolylines(text: string, a: AlignOpts): P2[][] {
 }
 
 export function profileFromDxf(text: string, role: ProfileRole, a: AlignOpts, name = "DXF"): { work: ZRProfile; outer?: P2[]; inner?: P2[] } {
-  const polys = dxfPolylines(text, { ...a, dz: 0, flipZ: false });
-  if (!polys.length) throw new Error("El DXF no contiene líneas, arcos o polilíneas legibles.");
+  const entities = parseDxf(text).filter((e) => e.pts.length >= 2);
+  if (!entities.length) throw new Error("El DXF no contiene líneas, arcos o polilíneas legibles.");
   const warnings: string[] = [];
-  const all = polys.flat().map((p) => ({ z: p.z, r: Math.abs(p.r) }));
+  const chains = entities.map((e) => ({
+    pts: e.pts.map((p) => ({ z: p.x, r: a.dxfY === "diameter" ? p.y / 2 : p.y })),
+    closed: !!e.closed,
+  }));
+  const section = sectionDxf(chains, warnings);
+  if (!section) throw new Error("El DXF no contiene un perfil con longitud axial válida.");
+  const outer = section.outer;
+  const inner = section.inner;
+
   if (role === "mandrel") {
-    const env = polys.length === 1 ? mandrelEnvelope(polys[0]) : toFunction(all, "max");
+    let env = outer.map((p) => ({ ...p }));
+    if (section.closed && env.length > 4) {
+      // Una cara extrema casi vertical puede dejar una franja mínima con radio incorrecto.
+      const L = env[env.length - 1].z - env[0].z;
+      const narrow = Math.min(0.5, L * 0.002);
+      let k = 0;
+      while (k + 1 < env.length && env[k + 1].z - env[0].z <= narrow) k++;
+      if (k > 0) {
+        let best = 0;
+        for (let i = 1; i <= k; i++) if (env[i].r > env[best].r) best = i;
+        // Solo si el extremo sube bruscamente hasta la pared exterior.
+        if (best > 0 && env[best].r - env[0].r > 2) {
+          for (let i = 0; i < best; i++) env[i].r = env[best].r;
+        }
+      }
+    }
+    env = trimMandrelToBarrel(env);
+    // El recorte histórico del mandril puede introducir un salto; conservar orden estricto.
+    env = env.filter((p, i) => i === 0 || p.z > env[i - 1].z);
     return { work: { pts: applyAlign(env, a), source: name, warnings } };
   }
-  // preforma: si hay dos niveles de radio (interior y exterior) se separan
-  const outer = toFunction(all, "max");
-  const inner = toFunction(all, "min");
-  let sep = 0;
-  for (const q of outer) sep = Math.max(sep, q.r - rAt(inner, q.z));
-  if (polys.length >= 2 && sep > 0.8) {
-    return { work: { pts: applyAlign(outer, a), source: name, warnings }, outer: applyAlign(outer, a), inner: applyAlign(inner, a) };
+  if (section.hasInner) {
+    return {
+      work: { pts: applyAlign(outer, a), source: name, warnings },
+      outer: applyAlign(outer, a),
+      inner: applyAlign(inner, a),
+    };
   }
-  warnings.push("El DXF de preforma trae un solo perfil: se toma como cara exterior.");
+  warnings.push("El DXF de preforma trae un solo perfil abierto: se toma como cara exterior.");
   return { work: { pts: applyAlign(outer, a), source: name, warnings }, outer: applyAlign(outer, a) };
 }
 
@@ -277,7 +303,9 @@ export function autoAlignPreformToMandrel(
   const m = mandrel.slice().sort((a, b) => a.z - b.z);
   const mz0 = m[0].z, mz1 = m[m.length - 1].z;
   const hasInner = !!preform.inner && preform.inner.length > 2 && wallsSeparated(preform.inner, preform.outer);
-  const step = 0.5;
+  const span = Math.max(mz1 - mz0, preform.outer.length ? preform.outer[preform.outer.length - 1].z - preform.outer[0].z : 0);
+  // Limitar el costo cuando el DXF viene con una escala equivocada o es muy largo.
+  const step = Math.max(0.5, span / 1200);
 
   const evalInner = (inner: P2[], dz: number) => {
     let contact = 0, overlap = 0, pen = 0, left = 0;
@@ -314,6 +342,21 @@ export function autoAlignPreformToMandrel(
     return { contact: ok, score: ok - bad * 2 - centerPen - left };
   };
 
+  if (hasInner && m.length && preform.outer.length) {
+    let pMax = -Infinity;
+    for (const q of preform.outer) pMax = Math.max(pMax, q.r);
+    let blocked = 0;
+    for (let i = 0; i < 100; i++) {
+      const z = mz0 + (mz1 - mz0) * (i + 0.5) / 100;
+      if (pMax <= rAt(m, z) + 0.15) blocked++;
+    }
+    if (blocked > 90) {
+      const dz = Math.round((mz1 + 5 - preform.outer[0].z) * 100) / 100;
+      return { dz, flipZ: false, score: 0, contact: 0, method: "rango",
+        note: "Preforma más pequeña que el mandril: se colocó a su derecha para revisar el DXF" };
+    }
+  }
+
   let best: AutoAlignResult | null = null;
   const second: Record<string, number> = {};
   for (const flip of [false, true]) {
@@ -323,11 +366,19 @@ export function autoAlignPreformToMandrel(
     const lo = mz0 - pz1 - 5, hi = mz1 - pz0 + 5;
     const evalAt = (dz: number) => (hasInner ? evalInner(src, dz) : evalOuter(src, dz));
     let bDz = 0, bScore = -Infinity, bContact = 0;
-    for (let dz = Math.floor(lo); dz <= hi; dz += 1) {
+    const coarse = Math.max(1, Math.ceil((hi - lo) / 1500));
+    for (let dz = Math.floor(lo); dz <= hi; dz += coarse) {
       const e = evalAt(dz);
       if (e.score > bScore + 1e-9) { bScore = e.score; bDz = dz; bContact = e.contact; }
     }
     const fine: { dz: number; score: number; contact: number }[] = [];
+    if (coarse > 1) {
+      const center = bDz;
+      for (let dz = center - coarse; dz <= center + coarse; dz += 1) {
+        const e = evalAt(dz);
+        if (e.score > bScore + 1e-9) { bScore = e.score; bDz = dz; bContact = e.contact; }
+      }
+    }
     for (let dz = bDz - 1; dz <= bDz + 1 + 1e-9; dz += 0.05) {
       const e = evalAt(dz);
       fine.push({ dz, score: e.score, contact: e.contact });

@@ -95,6 +95,7 @@ export interface ForgeResult {
   maxForce: number;
   notes: string[];
   tailstock: TailstockState;
+  dxfContour?: { outer: P2[]; inner?: P2[]; incompatible: boolean };
 }
 
 interface Station { s: number; z: number; r: number; tz: number; tr: number; nz: number; nr: number }
@@ -177,6 +178,8 @@ export interface SolverInput {
   nc: NcProgramSim;
   /** Preforma real (.STP/.DXF): espesor inicial = cara exterior − mandril, solo sobre el mandril. */
   realPreform?: boolean;
+  /** Preforma DXF: conservar y mostrar sus dos paredes originales. */
+  dxfPreform?: boolean;
   /** Contrapunto (tailstock). */
   tailstock?: TailstockInput;
 }
@@ -201,7 +204,67 @@ export interface TailstockState {
   holding: boolean;   // el contrapunto sujeta realmente el extremo +Z
 }
 
+/** La preforma es demasiado pequeña para montarse sobre prácticamente todo el mandril. */
+export function dxfTooSmallForMandrel(outer: P2[], mandrel: P2[]): boolean {
+  if (!outer.length || !mandrel.length) return false;
+  let pMax = -Infinity;
+  for (const p of outer) pMax = Math.max(pMax, p.r);
+  let blocked = 0;
+  const n = 100;
+  const z0 = mandrel[0].z, z1 = mandrel[mandrel.length - 1].z;
+  for (let i = 0; i <= n; i++) {
+    const z = z0 + (z1 - z0) * (i + 0.5) / (n + 1);
+    if (pMax <= rAt(mandrel, z) + 0.15) blocked++;
+  }
+  return blocked > n * 0.9;
+}
+
 export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
+  const hasInner = !!inp.dxfPreform && !!inp.preformInner && inp.preformInner.length > 1;
+  if (!inp.dxfPreform) return solveForgeBase(inp, opt);
+  const po = inp.preformOuter, mm = inp.mandrel;
+  let pm = 0, mmax = 0;
+  for (const p of po) pm = Math.max(pm, p.r);
+  for (const p of mm) mmax = Math.max(mmax, p.r);
+  const pLen = po.length ? po[po.length - 1].z - po[0].z : 0;
+  const mLen = mm.length ? mm[mm.length - 1].z - mm[0].z : 0;
+  const oversized = hasInner && mLen > 0 && mmax > 0 && (pLen > 3 * mLen || pm > 3 * mmax);
+  const incompatible = hasInner && (oversized || dxfTooSmallForMandrel(po, mm));
+  const res = solveForgeBase(inp, opt);
+  res.dxfContour = { outer: inp.preformOuter.slice(), inner: hasInner ? inp.preformInner!.slice() : undefined, incompatible };
+  if (incompatible) {
+    const outer = inp.preformOuter, inner = inp.preformInner!;
+    const z0 = outer[0].z, z1 = outer[outer.length - 1].z;
+    const msg = oversized
+      ? "La preforma DXF mide " + pLen.toFixed(1) + " mm de largo y Ø máx. " + (2 * pm).toFixed(1) +
+        " mm, mucho más que el mandril. Se muestra el DXF original sin simular; revisa la calibración de escala."
+      : "La preforma DXF (Ø máx. " + (2 * pm).toFixed(1) + " mm) es más pequeña que el mandril (Ø máx. " +
+        (2 * mmax).toFixed(1) + " mm). Se muestra el DXF original sin simular; revisa la escala y los archivos cargados.";
+    const N = res.nodeCount;
+    const z = new Float32Array(N), rm = new Float32Array(N), t = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      z[i] = z0 + (z1 - z0) * i / (N - 1);
+      rm[i] = rAt(inner, z[i]);
+      t[i] = Math.max(0, rAt(outer, z[i]) - rm[i]);
+    }
+    for (const s of res.snapshots) {
+      s.z = z.slice(); s.rm = rm.slice(); s.t = t.slice(); s.t0 = t.slice();
+      s.red.fill(0); s.eps.fill(0); s.sig.fill(0); s.risk.fill(0);
+      s.length = z1 - z0; s.tMin = Math.min(...t); s.redMax = 0;
+      s.sigMax = 0; s.fr = 0; s.fa = 0; s.force = 0;
+    }
+    res.preformOuter0 = outer.slice();
+    res.preformInner0 = inner.slice();
+    res.length0 = z1 - z0;
+    res.thickness0 = t.reduce((a, b) => a + b, 0) / N;
+    res.maxForce = 0;
+    res.alerts = [{ kind: "collision", pass: 0, z: z0, text: msg }];
+    res.notes.push(msg);
+  }
+  return res;
+}
+
+function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
   const tStart = performance.now();
   const notes: string[] = [];
   const curve = new MandrelCurve(inp.mandrel);
@@ -230,7 +293,16 @@ export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
     // zona de nariz/fondo: donde el mandril cae hacia el centro (receso) y la "pared" deja de ser pared de barril
     if (b - a > 2) {
       const ts: number[] = [];
-      for (let z = a; z <= b + 1e-9; z += 0.5) ts.push(Math.max(0, rAt(outer0, z) - rAt(mand, z)));
+      const dxfInner = inp.dxfPreform && inp.preformInner && inp.preformInner.length > 1 ? inp.preformInner : null;
+      for (let z = a; z <= b + 1e-9; z += 0.5) {
+        // En un DXF cerrado se usa el espesor real entre sus dos paredes,
+        // salvo que la pared interior quede claramente dentro del mandril.
+        if (dxfInner) {
+          const ri = rAt(dxfInner, z), rm = rAt(mand, z);
+          const base = ri < rm - 2 ? rm : ri;
+          ts.push(Math.max(0, rAt(outer0, z) - base));
+        } else ts.push(Math.max(0, rAt(outer0, z) - rAt(mand, z)));
+      }
       const sorted = ts.slice().sort((x, y) => x - y);
       const med = sorted[Math.floor(sorted.length / 2)] || 1;
       // avanzar desde atrás por el barril y cortar donde el espesor salta (inicio del receso de nariz)

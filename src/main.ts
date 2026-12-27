@@ -238,7 +238,7 @@ function recompute(keepProgress = false) {
   try {
     state.result = solveForge(
       {
-        mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc, realPreform: state.preformSrc.kind !== "param",
+        mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc, realPreform: state.preformSrc.kind !== "param", dxfPreform: state.preformSrc.kind === "dxf",
         tailstock: {
           active: $<HTMLInputElement>("tsActive").checked,
           z: $<HTMLInputElement>("tsAutoZ").checked ? null : num("tsZ", NaN),
