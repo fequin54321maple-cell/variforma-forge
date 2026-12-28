@@ -2,6 +2,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { ForgeResult, Snapshot } from "./core/forgeSolver";
+import type { P2 } from "./core/geom";
 import { type HeatScale, nodeColor } from "./colormap";
 
 export interface View3DState {
@@ -26,6 +27,8 @@ export class View3D {
   private rollers: THREE.Group[] = [];
   private rimKey = "";
   private mandrelKey = "";
+  private rimSource: Snapshot | null = null;
+  private mandrelSource: P2[] | null = null;
   private tail: THREE.Group | null = null;
   private tailKey = "";
   private fitted = false;
@@ -108,8 +111,11 @@ export class View3D {
   private buildMandrel(s: View3DState) {
     const m = s.result.mandrel;
     const key = m.length + ":" + m[0].z + ":" + m[m.length - 1].z + ":" + s.light;
-    if (key === this.mandrelKey && this.mandrel) return;
+    const prev = this.mandrelSource;
+    const same = prev === m || (!!prev && prev.length === m.length && m.every((p, i) => p.z === prev[i].z && p.r === prev[i].r));
+    if (key === this.mandrelKey && this.mandrel && same) return;
     this.mandrelKey = key;
+    this.mandrelSource = m;
     if (this.mandrel) { this.scene.remove(this.mandrel); this.mandrel.geometry.dispose(); }
     const pts: THREE.Vector2[] = [];
     pts.push(new THREE.Vector2(0.01, m[0].z - 20));
@@ -182,8 +188,17 @@ export class View3D {
     const segs = s.cut === 360 ? 120 : s.cut === 270 ? 90 : 60;
     const theta = (s.cut * Math.PI) / 180;
     const key = [snap.frame, s.scale.mode, s.cut, n, snap.length.toFixed(2)].join("|");
-    if (key === this.rimKey && this.rim) return;
+    const prev = this.rimSource;
+    let same = prev === snap;
+    if (!same && prev && prev.z.length === n) {
+      same = true;
+      for (let i = 0; i < n; i++) {
+        if (prev.z[i] !== snap.z[i] || prev.rm[i] !== snap.rm[i] || prev.t[i] !== snap.t[i]) { same = false; break; }
+      }
+    }
+    if (key === this.rimKey && this.rim && same) return;
     this.rimKey = key;
+    this.rimSource = snap;
     if (this.rim) { this.scene.remove(this.rim); this.rim.geometry.dispose(); }
 
     // perfil cerrado de la pared: interior (ida) + exterior (vuelta)
@@ -279,6 +294,26 @@ export class View3D {
       mark.position.set((Rout - R) * 0.45, 0, 0);
       g.rotation.z = s.spin * 2.5 + k;
     });
+  }
+
+  geometryInfo() {
+    const info = (obj: THREE.Object3D | null) => {
+      if (!obj) return null;
+      let maxR = 0, minR = Infinity, z0 = Infinity, z1 = -Infinity;
+      obj.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        const pos = mesh.geometry?.getAttribute("position");
+        if (!pos) return;
+        for (let i = 0; i < pos.count; i++) {
+          const r = Math.hypot(pos.getX(i), pos.getY(i));
+          const z = pos.getZ(i) + (o === obj ? 0 : o.position.z);
+          maxR = Math.max(maxR, r); minR = Math.min(minR, r);
+          z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+        }
+      });
+      return { maxDiameter: 2 * maxR, minDiameter: 2 * minR, z0, z1 };
+    };
+    return { ok: this.ok, mandrel: info(this.mandrel), rim: info(this.rim), tailstock: info(this.tail) };
   }
 
   render() {

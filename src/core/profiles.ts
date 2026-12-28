@@ -11,7 +11,7 @@ export interface ZRProfile {
   warnings: string[];
 }
 
-export interface AlignOpts { dz: number; flipZ: boolean; dxfY: "diameter" | "radius" }
+export interface AlignOpts { dz: number; flipZ: boolean; dxfY: "diameter" | "radius"; dDia?: number }
 
 export const DEFAULT_ALIGN: AlignOpts = { dz: 0, flipZ: false, dxfY: "diameter" };
 
@@ -62,7 +62,8 @@ function orderChain(pts: P2[]): P2[] {
 export function applyAlign(pts: P2[], a: AlignOpts): P2[] {
   let out = pts.map((p) => ({ z: a.flipZ ? -p.z : p.z, r: Math.abs(p.r) }));
   out.sort((x, y) => x.z - y.z);
-  return out.map((p) => ({ z: p.z + a.dz, r: p.r }));
+  const dr = (a.dDia || 0) / 2;
+  return out.map((p) => ({ z: p.z + a.dz, r: dr === 0 ? p.r : Math.max(0, p.r + dr) }));
 }
 
 export type ProfileRole = "mandrel" | "preform";
@@ -409,6 +410,29 @@ export function autoAlignPreformToMandrel(
   }
   best.note = (best.method === "interior" ? "Cara interior apoyada en el mandril" : "Cara exterior sobre el mandril") + " · ΔZ " + (best.dz >= 0 ? "+" : "") + best.dz.toFixed(2) + " mm" + (best.flipZ ? " · Z volteado" : "");
   return best;
+}
+
+/** Desplazamiento diametral que asienta la pared interior sobre el mandril sin penetración.
+ * Ambos perfiles ya están posicionados en Z; la preforma viene sin desplazamiento radial. */
+export function autoSeatDiameter(mandrel: P2[], inner: P2[]): { dDia: number; z0: number; z1: number; contactZ: number } | null {
+  if (mandrel.length < 2 || inner.length < 2) return null;
+  const m = zRange(mandrel), p = zRange(inner);
+  const z0 = Math.max(m.z0, p.z0), z1 = Math.min(m.z1, p.z1);
+  if (z1 - z0 <= 1e-6) return null;
+  const zs = new Set<number>([z0, z1]);
+  for (const q of mandrel) if (q.z > z0 && q.z < z1) zs.add(q.z);
+  for (const q of inner) if (q.z > z0 && q.z < z1) zs.add(q.z);
+  let best = -Infinity, contactZ = z0, fallback = -Infinity, fallbackZ = z0;
+  for (const z of zs) {
+    const rm = rAt(mandrel, z), ri = rAt(inner, z);
+    if (!Number.isFinite(rm) || !Number.isFinite(ri)) continue;
+    const d = rm - ri;
+    if (d > fallback) { fallback = d; fallbackZ = z; }
+    if (ri > 1e-6 && d > best) { best = d; contactZ = z; }
+  }
+  if (!Number.isFinite(best)) { best = fallback; contactZ = fallbackZ; }
+  if (!Number.isFinite(best)) return null;
+  return { dDia: 2 * best, z0, z1, contactZ };
 }
 
 /** Zona de trabajo del NC: rango Z de los movimientos de corte. */

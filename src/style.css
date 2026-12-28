@@ -124,3 +124,12 @@ body.light .pane-title { color: #111827; }
 .btn.remove:hover:not(:disabled) { border-color: #f87171; background: #5b1a1f; }
 .btn.remove:disabled { opacity: .38; cursor: not-allowed; }
 body.light .btn.remove { background: #fee2e2; color: #991b1b; border-color: #dc2626; }
+
+.diameter-readout { margin-top: 4px; font-size: 12px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.align-row > label:not(.chk) { flex: 1 1 64px; min-width: 0; }
+.align-row input[type=number] { min-width: 0; }
+.nudges { flex: 0 0 auto; }
+.nudges .btn { padding: 4px 4px; min-width: 28px; text-align: center; }
+.auto-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+.auto-actions .btn { min-width: 0; text-align: center; padding: 5px 4px; }
+#stRadialP:empty { display: none; }

@@ -44,6 +44,7 @@
           <h3>Mandril</h3>
           <div class="file-row"><label class="file-btn">📂 Cargar mandril (.STP / .STEP / .DXF)<input id="fileMandrel" type="file" /></label><button id="btnRemoveMandrel" class="btn remove" type="button" disabled title="Quitar el archivo de mandril y volver al paramétrico">🗑 Quitar</button></div>
           <div class="status" id="stMandrel">Paramétrico (demo)</div>
+          <div class="diameter-readout" id="diaMandrel"></div>
           <details><summary>Mandril paramétrico</summary>
             <div class="grid2">
               <label>Z base <input id="mZBase" type="number" step="0.5" /></label>
@@ -67,6 +68,15 @@
               </div>
             </div>
             <div class="align-row">
+              <label>ΔX / ΔØ (mm) <input id="mDx" type="number" step="0.5" value="0" inputmode="decimal" title="Desplazamiento radial en diámetro: positivo aleja del eje, negativo acerca al eje" /></label>
+              <div class="nudges">
+                <button class="btn mini" type="button" data-nudge="mDx" data-d="-10" aria-label="Reducir ΔX 10 mm">−10</button>
+                <button class="btn mini" type="button" data-nudge="mDx" data-d="-1" aria-label="Reducir ΔX 1 mm">−1</button>
+                <button class="btn mini" type="button" data-nudge="mDx" data-d="1" aria-label="Aumentar ΔX 1 mm">+1</button>
+                <button class="btn mini" type="button" data-nudge="mDx" data-d="10" aria-label="Aumentar ΔX 10 mm">+10</button>
+              </div>
+            </div>
+            <div class="align-row">
               <label class="chk"><input id="mFlip" type="checkbox" /> ↔ Voltear Z</label>
               <button class="btn mini" type="button" id="btnAutoMandrel">🎯 Auto-alinear</button>
             </div>
@@ -78,6 +88,7 @@
           <h3>Preforma</h3>
           <div class="file-row"><label class="file-btn">📂 Cargar preforma (.STP / .STEP / .DXF)<input id="filePreform" type="file" /></label><button id="btnRemovePreform" class="btn remove" type="button" disabled title="Quitar el archivo de preforma y volver a la paramétrica">🗑 Quitar</button></div>
           <div class="status" id="stPreform">Paramétrica (demo)</div>
+          <div class="diameter-readout" id="diaPreform"></div>
           <details><summary>Preforma paramétrica</summary>
             <div class="grid2">
               <label>Z inicio <input id="pZStart" type="number" step="0.5" /></label>
@@ -98,10 +109,24 @@
               </div>
             </div>
             <div class="align-row">
-              <label class="chk"><input id="pFlip" type="checkbox" /> ↔ Voltear Z</label>
-              <button class="btn mini" type="button" id="btnAutoPreform">🎯 Auto-alinear</button>
+              <label>ΔX / ΔØ (mm) <input id="pDx" type="number" step="0.5" value="0" inputmode="decimal" title="Desplazamiento radial en diámetro: positivo aleja del eje, negativo acerca al eje" /></label>
+              <div class="nudges">
+                <button class="btn mini" type="button" data-nudge="pDx" data-d="-10" aria-label="Reducir ΔX 10 mm">−10</button>
+                <button class="btn mini" type="button" data-nudge="pDx" data-d="-1" aria-label="Reducir ΔX 1 mm">−1</button>
+                <button class="btn mini" type="button" data-nudge="pDx" data-d="1" aria-label="Aumentar ΔX 1 mm">+1</button>
+                <button class="btn mini" type="button" data-nudge="pDx" data-d="10" aria-label="Aumentar ΔX 10 mm">+10</button>
+              </div>
             </div>
+            <div class="align-row">
+              <label class="chk"><input id="pFlip" type="checkbox" /> ↔ Voltear Z</label>
+              <div class="auto-actions">
+                <button class="btn mini" type="button" id="btnAutoPreform">🎯 Auto-alinear</button>
+                <button class="btn mini" type="button" id="btnAutoSeatPreform" title="Asentar la pared interior de la preforma sobre el mandril">🎯 Auto-asentar Ø</button>
+              </div>
+            </div>
+            <label>DXF Y <select id="pDxfY"><option value="diameter">Ø (diámetro)</option><option value="radius">R (radio)</option></select></label>
             <div class="status" id="stAlignP">Al cargar una preforma .STP/.DXF se alinea sola sobre el mandril.</div>
+            <div class="status" id="stRadialP" aria-live="polite"></div>
           </div>
         </section>
         <section>

@@ -180,6 +180,8 @@ export interface SolverInput {
   realPreform?: boolean;
   /** Preforma DXF: conservar y mostrar sus dos paredes originales. */
   dxfPreform?: boolean;
+  /** Mostrar la posición radial real de la preforma en el fotograma inicial. */
+  radialAdjusted?: boolean;
   /** Contrapunto (tailstock). */
   tailstock?: TailstockInput;
 }
@@ -220,6 +222,31 @@ export function dxfTooSmallForMandrel(outer: P2[], mandrel: P2[]): boolean {
 }
 
 export function solveForge(inp: SolverInput, opt: SolverOptions): ForgeResult {
+  const res = solveForgeAligned(inp, opt);
+  if (inp.radialAdjusted && !res.dxfContour?.incompatible && inp.preformInner && inp.preformInner.length > 1) {
+    // El fotograma inicial representa las dos paredes tal como el usuario las alineó.
+    const s = res.snapshots[0];
+    if (s) {
+      let minT = Infinity;
+      for (let i = 0; i < s.z.length; i++) {
+        const ri = Math.max(0, rAt(inp.preformInner, s.z[i]));
+        const ro = Math.max(ri, rAt(inp.preformOuter, s.z[i]));
+        s.rm[i] = ri;
+        s.t[i] = ro - ri;
+        minT = Math.min(minT, s.t[i]);
+      }
+      s.tMin = minT;
+    }
+    res.preformInner0 = res.preformOuter0.map((p) => ({ z: p.z, r: Math.max(0, rAt(inp.preformInner!, p.z)) }));
+    if (!inp.dxfPreform) {
+      // Conservar también el contorno completo de STEP y de la preforma paramétrica.
+      res.dxfContour = { outer: inp.preformOuter.slice(), inner: inp.preformInner.slice(), incompatible: false };
+    }
+  }
+  return res;
+}
+
+function solveForgeAligned(inp: SolverInput, opt: SolverOptions): ForgeResult {
   const hasInner = !!inp.dxfPreform && !!inp.preformInner && inp.preformInner.length > 1;
   if (!inp.dxfPreform) return solveForgeBase(inp, opt);
   const po = inp.preformOuter, mm = inp.mandrel;

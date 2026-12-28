@@ -78,6 +78,26 @@ export class View2D {
 
   setState(s: View2DState) { this.state = s; this.draw(); }
 
+  geometryInfo() {
+    const st = this.state;
+    if (!st) return null;
+    const maxD = (p: P2[]) => p.reduce((m, q) => Math.max(m, 2 * q.r), 0);
+    const snap = st.snap;
+    let outer = 0, inner = 0;
+    for (let i = 0; i < snap.z.length; i++) {
+      outer = Math.max(outer, 2 * (snap.rm[i] + snap.t[i]));
+      inner = Math.max(inner, 2 * snap.rm[i]);
+    }
+    const c = st.result.dxfContour;
+    return {
+      mandrel: maxD(st.result.mandrel),
+      preformOuter: maxD(c ? c.outer : st.result.preformOuter0),
+      preformInner: c?.inner ? maxD(c.inner) : maxD(st.result.preformInner0),
+      snapOuter: outer, snapInner: inner,
+      tailstock: st.result.tailstock.diameter,
+    };
+  }
+
   private size() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;

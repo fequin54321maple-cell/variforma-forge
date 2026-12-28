@@ -6,7 +6,7 @@ import { saveFile } from "./core/saveFile";
 import { buildDxf } from "./core/export";
 import {
   DEFAULT_ALIGN, DEFAULT_MANDREL, DEFAULT_PREFORM, mandrelParametric, preformParametric, profileFromDxf, profileFromStep,
-  rAt, applyAlign, autoAlignPreformToMandrel, ncWorkZone, type AlignOpts, type MandrelParam, type PreformParam,
+  rAt, applyAlign, autoAlignPreformToMandrel, autoSeatDiameter, zRange, ncWorkZone, type AlignOpts, type MandrelParam, type PreformParam,
 } from "./core/profiles";
 import { DEMO_MANDREL, DEMO_PREFORM, demoNc } from "./core/demo";
 import { ALLOYS, DEFAULT_SOLVER, solveForge, innerSurface, outerSurface, type AlloyPreset, type ForgeResult } from "./core/forgeSolver";
@@ -61,13 +61,35 @@ function toast(msg: string) {
 function setStatus(id: string, msg: string, err = false) { const e = $(id); e.textContent = msg; e.classList.toggle("err", err); }
 
 function align(): AlignOpts {
-  return { ...DEFAULT_ALIGN, dz: num("mDz", 0), flipZ: $<HTMLInputElement>("mFlip").checked, dxfY: ($<HTMLSelectElement>("dxfY").value as "diameter" | "radius") };
+  return { ...DEFAULT_ALIGN, dz: num("mDz", 0), dDia: num("mDx", 0), flipZ: $<HTMLInputElement>("mFlip").checked, dxfY: ($<HTMLSelectElement>("dxfY").value as "diameter" | "radius") };
 }
 function alignPreform(): AlignOpts {
-  return { ...DEFAULT_ALIGN, dz: num("pDz", 0), flipZ: $<HTMLInputElement>("pFlip").checked, dxfY: ($<HTMLSelectElement>("dxfY").value as "diameter" | "radius") };
+  return { ...DEFAULT_ALIGN, dz: num("pDz", 0), dDia: num("pDx", 0), flipZ: $<HTMLInputElement>("pFlip").checked, dxfY: ($<HTMLSelectElement>("pDxfY").value as "diameter" | "radius") };
 }
 function setDz(id: string, v: number) { $<HTMLInputElement>(id).value = String(Math.round(v * 100) / 100); }
+function setDx(id: string, v: number) {
+  const r = Math.round(v * 1e6) / 1e6;
+  $<HTMLInputElement>(id).value = String(r === 0 ? 0 : r);
+}
+const signed = (v: number, digits = 2) => (v >= 0 ? "+" : "") + v.toFixed(digits);
+function maxDiameter(pts: P2[]): number {
+  let r = 0;
+  for (const p of pts) if (Number.isFinite(p.r)) r = Math.max(r, p.r);
+  return 2 * r;
+}
+function showDiameter(role: "mandrel" | "preform", pts: P2[], inner?: P2[]) {
+  const el = $(role === "mandrel" ? "diaMandrel" : "diaPreform");
+  let text = "Ø máx " + maxDiameter(pts).toFixed(2) + " mm";
+  if (role === "preform" && inner && inner.length) text += " · Ø int. máx " + maxDiameter(inner).toFixed(2) + " mm";
+  el.textContent = text;
+}
+function resetRadial(role: "mandrel" | "preform") {
+  if (role === "mandrel") setDx("mDx", 0);
+  else setDx("pDx", 0);
+  setStatus("stRadialP", "");
+}
 const rawAlign = (): AlignOpts => ({ ...DEFAULT_ALIGN, dxfY: ($<HTMLSelectElement>("dxfY").value as "diameter" | "radius") });
+const rawPreformAlign = (): AlignOpts => ({ ...DEFAULT_ALIGN, dxfY: ($<HTMLSelectElement>("pDxfY").value as "diameter" | "radius") });
 const shift = (pts: P2[] | undefined, a: AlignOpts) => (pts ? applyAlign(pts, a) : undefined);
 
 function fillParamInputs() {
@@ -96,6 +118,7 @@ function buildMandrel() {
     setStatus("stMandrel", "Error: " + (e instanceof Error ? e.message : String(e)) + " · se usa paramétrico", true);
     state.mandrel = mandrelParametric(state.mandrelParam);
   }
+  showDiameter("mandrel", state.mandrel);
 }
 
 function buildPreform() {
@@ -107,8 +130,8 @@ function buildPreform() {
       state.preOuter = applyAlign(r.outer, a); state.preInner = applyAlign(r.inner, a);
     } else {
       const r = state.preformSrc.kind === "step"
-        ? profileFromStep(state.preformSrc.text, "preform", rawAlign(), state.preformSrc.name)
-        : profileFromDxf(state.preformSrc.text, "preform", rawAlign(), state.preformSrc.name);
+        ? profileFromStep(state.preformSrc.text, "preform", rawPreformAlign(), state.preformSrc.name)
+        : profileFromDxf(state.preformSrc.text, "preform", rawPreformAlign(), state.preformSrc.name);
       const outer = shift(r.outer || r.work.pts, a)!;
       const inner = shift(r.inner, a);
       state.rawPreOuter = r.outer || r.work.pts;
@@ -123,6 +146,62 @@ function buildPreform() {
     const r = preformParametric(state.preformParam, state.mandrel);
     state.preOuter = r.outer; state.preInner = r.inner;
   }
+  showDiameter("preform", state.preOuter, state.preInner);
+}
+
+/** Asienta la preforma radialmente desde su perfil base, sin acumular ajustes anteriores. */
+function autoSeatPreform() {
+  buildMandrel();
+  const a = alignPreform();
+  const baseAlign: AlignOpts = { ...a, dDia: 0 };
+  let outer: P2[], inner: P2[] | undefined;
+  try {
+    if (state.preformSrc.kind === "param" || !state.preformSrc.text) {
+      const r = preformParametric(state.preformParam, state.mandrel);
+      outer = applyAlign(r.outer, baseAlign);
+      inner = applyAlign(r.inner, baseAlign);
+    } else {
+      buildPreform();
+      if (!state.rawPreOuter) throw new Error("No se pudo leer la preforma.");
+      outer = applyAlign(state.rawPreOuter, baseAlign);
+      inner = state.rawPreInner ? applyAlign(state.rawPreInner, baseAlign) : undefined;
+    }
+  } catch (e) {
+    const msg = "No se pudo auto-asentar: " + (e instanceof Error ? e.message : String(e));
+    setStatus("stRadialP", msg, true); toast(msg);
+    return;
+  }
+  const open = !inner || inner.length < 2;
+  let contact = open ? outer.map((q) => ({ z: q.z, r: Math.max(0, q.r - state.preformParam.thickness) })) : inner!;
+  let res = autoSeatDiameter(state.mandrel, contact);
+  let movedZ = false;
+  if (!res && outer.length >= 2 && state.mandrel.length >= 2) {
+    // Una preforma demasiado pequeña puede haber quedado automáticamente fuera del mandril.
+    const m = zRange(state.mandrel), p = zRange(outer);
+    setDz("pDz", num("pDz", 0) + (m.z0 + m.z1) / 2 - (p.z0 + p.z1) / 2);
+    const dz = num("pDz", 0) - a.dz;
+    contact = contact.map((q) => ({ z: q.z + dz, r: q.r }));
+    res = autoSeatDiameter(state.mandrel, contact);
+    movedZ = true;
+    state.preformManual = true;
+    setStatus("stAlignP", "Preforma centrada en Z sobre el mandril: ΔZ " + signed(num("pDz", 0)) + " mm");
+  }
+  if (!res) {
+    const msg = "No hay traslape en Z entre la preforma y el mandril. Ajusta ΔZ primero.";
+    setStatus("stRadialP", msg, true); toast(msg);
+    recompute(true);
+    return;
+  }
+  // Redondear hacia arriba conserva el contacto sin introducir penetración.
+  const exact = res.dDia;
+  const nearest = Math.round(exact * 1e6) / 1e6;
+  const rounded = Math.abs(exact - nearest) < 1e-9 ? nearest : Math.ceil(exact * 1e6) / 1e6;
+  setDx("pDx", rounded);
+  const msg = "Auto-asentado Ø: ΔX " + signed(rounded) + " mm";
+  setStatus("stRadialP", "🎯 " + msg + " · sin penetración" + (open ? " (perfil abierto: espesor paramétrico)" : "") + (movedZ ? " · Z centrado" : ""));
+  recompute(true);
+  refitViews();
+  toast(msg);
 }
 
 /** Alinea automáticamente la preforma cargada (.STP/.DXF) sobre el mandril ya posicionado. */
@@ -229,7 +308,10 @@ function renderAlloy() {
 
 let scale = heatScale([], state.heat);
 
+const lastRadial = { m: 0, p: 0 };
+
 function recompute(keepProgress = false) {
+  lastRadial.m = num("mDx", 0); lastRadial.p = num("pDx", 0);
   if (!state.nc) return;
   buildMandrel();
   buildPreform();
@@ -238,7 +320,8 @@ function recompute(keepProgress = false) {
   try {
     state.result = solveForge(
       {
-        mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc, realPreform: state.preformSrc.kind !== "param", dxfPreform: state.preformSrc.kind === "dxf",
+        mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc,
+        radialAdjusted: num("pDx", 0) !== 0 || num("mDx", 0) !== 0 || (state.preformSrc.kind === "dxf" && $<HTMLSelectElement>("pDxfY").value === "radius"), realPreform: state.preformSrc.kind !== "param", dxfPreform: state.preformSrc.kind === "dxf",
         tailstock: {
           active: $<HTMLInputElement>("tsActive").checked,
           z: $<HTMLInputElement>("tsAutoZ").checked ? null : num("tsZ", NaN),
@@ -422,6 +505,8 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
         const loaded: Loaded = { kind: k, text, name: f.name };
         if (role === "mandrel") {
           state.mandrelSrc = loaded;
+          resetRadial("mandrel");
+          setStatus("stAlignM", "");
           if (k === "step") {
             // rin como mandril: activar por defecto "Usar cara interior del .STP" si hay pared interior y exterior separadas
             try {
@@ -432,6 +517,7 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
           } else $("mInnerWrap").hidden = true;
         } else {
           state.preformSrc = loaded;
+          resetRadial("preform");
           state.preformManual = false;
           setDz("pDz", 0); $<HTMLInputElement>("pFlip").checked = false;
         }
@@ -455,6 +541,7 @@ function updateRemoveButtons() {
 }
 
 function removeMandrel() {
+  resetRadial("mandrel");
   state.mandrelSrc = { kind: "param", name: "Paramétrico" };
   setDz("mDz", 0); $<HTMLInputElement>("mFlip").checked = false;
   $<HTMLInputElement>("mInner").checked = false; $("mInnerWrap").hidden = true;
@@ -466,6 +553,8 @@ function removeMandrel() {
   toast("Mandril quitado: se usa el mandril paramétrico.");
 }
 function removePreform() {
+  resetRadial("preform");
+  $<HTMLSelectElement>("pDxfY").value = "diameter";
   state.preformSrc = { kind: "param", name: "Paramétrica" };
   setDz("pDz", 0); $<HTMLInputElement>("pFlip").checked = false;
   $<HTMLInputElement>("filePreform").value = "";
@@ -494,6 +583,8 @@ function loadDemo() {
   state.preformParam = { ...DEMO_PREFORM };
   state.ncText = demoNc(); state.ncName = "Demo sintética O9100";
   setDz("mDz", 0); setDz("pDz", 0);
+  resetRadial("mandrel"); resetRadial("preform");
+  $<HTMLSelectElement>("pDxfY").value = "diameter";
   $<HTMLInputElement>("mFlip").checked = false; $<HTMLInputElement>("pFlip").checked = false;
   $<HTMLInputElement>("mInner").checked = false; $("mInnerWrap").hidden = true;
   state.preformManual = false;
@@ -592,22 +683,62 @@ function bindUI() {
   $<HTMLInputElement>("limTotal").onchange = () => recompute(true);
   for (const id of ["mDz", "mFlip", "dxfY", "mInner"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
   for (const id of ["pDz", "pFlip"]) $(id).addEventListener("change", () => { state.preformManual = true; setStatus("stAlignP", "Ajuste manual: ΔZ " + num("pDz", 0).toFixed(2) + " mm"); recompute(true); refitViews(); });
+  const radialChanged = (id: string) => {
+    if (id === "pDx") setStatus("stRadialP", "Ajuste manual: ΔX " + signed(num("pDx", 0)) + " mm");
+    else setStatus("stRadialP", "");
+    recompute(true); refitViews();
+  };
+  for (const id of ["mDx", "pDx"]) {
+    const input = $<HTMLInputElement>(id);
+    input.addEventListener("input", () => {
+      if (input.value.trim() === "" || !Number.isFinite(parseFloat(input.value))) return;
+      radialChanged(id);
+    });
+    input.addEventListener("change", () => {
+      if (input.value.trim() === "" || !Number.isFinite(parseFloat(input.value))) input.value = "0";
+      const applied = id === "mDx" ? lastRadial.m : lastRadial.p;
+      if (applied !== num(id, 0)) radialChanged(id);
+    });
+  }
+  $<HTMLSelectElement>("pDxfY").addEventListener("change", () => {
+    const mode = $<HTMLSelectElement>("pDxfY").value === "radius" ? "R (radio)" : "Ø (diámetro)";
+    if (state.preformSrc.kind === "dxf") {
+      setStatus("stRadialP", "DXF de preforma interpretado como " + mode + ".");
+      // Si quedó fuera del mandril por la interpretación anterior, volver a alinearla en Z.
+      if (!state.preformManual) {
+        buildMandrel(); buildPreform();
+        const m = zRange(state.mandrel), p = zRange(state.preOuter);
+        if (Math.min(m.z1, p.z1) - Math.max(m.z0, p.z0) <= 1e-6) autoAlignPreform(false);
+      }
+    } else {
+      setStatus("stRadialP", "DXF Y de preforma: " + mode + ". Se aplicará al cargar un DXF.");
+    }
+    recompute(true); refitViews();
+  });
   document.querySelectorAll<HTMLButtonElement>("[data-nudge]").forEach((b) => b.onclick = () => {
     const id = b.dataset.nudge!;
+    if (id === "mDx" || id === "pDx") {
+      setDx(id, num(id, 0) + parseFloat(b.dataset.d!));
+      radialChanged(id);
+      return;
+    }
     setDz(id, num(id, 0) + parseFloat(b.dataset.d!));
     if (id === "pDz") { state.preformManual = true; setStatus("stAlignP", "Ajuste manual: ΔZ " + num("pDz", 0).toFixed(2) + " mm"); }
     recompute(true); refitViews();
   });
-  $("btnAutoPreform").onclick = () => { autoAlignPreform(true); recompute(true); refitViews(); };
+  $("btnAutoPreform").onclick = () => { autoAlignPreform(true); setStatus("stRadialP", ""); recompute(true); refitViews(); };
+  $("btnAutoSeatPreform").onclick = () => autoSeatPreform();
   $("btnAutoMandrel").onclick = () => autoAlignMandrel();
   $("btnMandrelParam").onclick = () => {
     state.mandrelParam = { zBase: num("mZBase"), length: num("mLen", 250), dBase: num("mDBase", 452), dNose: num("mDNose", 438), lipD: num("mLipD"), lipLen: num("mLipLen") };
     state.mandrelSrc = { kind: "param", name: "Paramétrico" };
+    resetRadial("mandrel");
     recompute();
   };
   $("btnPreformParam").onclick = () => {
     state.preformParam = { zStart: num("pZStart"), length: num("pLen", 118), thickness: num("pT", 15), frontThick: num("pTf", 15) };
     state.preformSrc = { kind: "param", name: "Paramétrica" };
+    resetRadial("preform");
     recompute();
   };
   $("btnRemoveMandrel").onclick = () => removeMandrel();
@@ -645,6 +776,9 @@ function bindUI() {
 (window as any).__forge = {
   get state() { return state; },
   setFrame, recompute,
+  geometry() {
+    return { view2d: view2d.geometryInfo(), view3d: view3d.geometryInfo() };
+  },
   summary() {
     const r = state.result; if (!r) return null;
     const a = r.snapshots[0], b = r.snapshots[state.frame], e = r.snapshots[r.snapshots.length - 1];
