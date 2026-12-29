@@ -6,6 +6,8 @@ export const TOOLS_KEY = "variforma-forge-tools-v1";
 export const DEFAULT_TOOLS: ToolTable = {
   T0101: { nose: 12, dia: 280, f2x: 0.5, f2z: 0 },
   T0205: { nose: 5, dia: 270, f2x: 1, f2z: -1 },
+  // Máquina de 2 cabezas: T0006 es el rodillo R12 (mismos datos que T0101).
+  T0006: { nose: 12, dia: 280, f2x: 0.5, f2z: 0 },
 };
 
 export const FALLBACK_TOOL: ToolSetup = { nose: 12, dia: 280, f2x: 0, f2z: 0 };
@@ -70,7 +72,10 @@ export function loadTools(): ToolTable {
       const key = normalizeTool(k), v = clean(obj[k]);
       if (key && v) out[key] = v;
     }
-    return Object.keys(out).length ? out : cloneTools(DEFAULT_TOOLS);
+    if (!Object.keys(out).length) return cloneTools(DEFAULT_TOOLS);
+    // Tablas guardadas antes: mostrar T0006 (R12 de 2 cabezas) con los datos de T0101.
+    if (!out.T0006) out.T0006 = { ...(out.T0101 || DEFAULT_TOOLS.T0006) };
+    return out;
   } catch { return cloneTools(DEFAULT_TOOLS); }
 }
 

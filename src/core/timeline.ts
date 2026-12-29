@@ -237,8 +237,10 @@ export function spraySpans(sim: NcProgramSim, sync: SyncInfo, h: 0 | 1): SpraySp
 /** Cobertura del recubrimiento: para cada franja en Z, el primer instante en que se pintó. */
 export interface Coating { z0: number; step: number; first: Float32Array }
 export const SPRAY_HALF = 10;
+/** Semiancho en Z de la capa de diecoat sobre el casting alrededor de la boquilla (mm). */
+export const COAT_HALF = 25;
 
-export function buildCoating(sims: (NcProgramSim | null)[], sync: SyncInfo, tools: ToolTable, zMin: number, zMax: number): Coating | null {
+export function buildCoating(sims: (NcProgramSim | null)[], sync: SyncInfo, tools: ToolTable, zMin: number, zMax: number, castZ0 = zMin, castZ1 = zMax): Coating | null {
   const step = 1;
   const n = Math.max(1, Math.ceil((zMax - zMin) / step) + 1);
   const first = new Float32Array(n).fill(Infinity);
@@ -260,10 +262,13 @@ export function buildCoating(sims: (NcProgramSim | null)[], sync: SyncInfo, tool
         const k = Math.max(1, Math.ceil(Math.abs(q.z - p.z)));
         for (let j = 0; j <= k; j++) {
           const u = j / k;
-          const z = p.z + (q.z - p.z) * u + ts.f2z;
+          // La capa va sobre el casting: si la boquilla está fuera de su tramo en Z (p. ej. G04 en casa),
+          // se pinta la zona de entrada del casting, el extremo más cercano a la boquilla.
+          const zRaw = p.z + (q.z - p.z) * u + ts.f2z;
+          const z = Math.max(castZ0, Math.min(castZ1, zRaw));
           const t = g0 + (total > 0 ? ((acc + seg * u) / total) * dt : 0);
-          const i0 = Math.max(0, Math.floor((z - SPRAY_HALF - zMin) / step));
-          const i1 = Math.min(n - 1, Math.ceil((z + SPRAY_HALF - zMin) / step));
+          const i0 = Math.max(0, Math.floor((Math.max(castZ0, z - COAT_HALF) - zMin) / step));
+          const i1 = Math.min(n - 1, Math.ceil((Math.min(castZ1, z + COAT_HALF) - zMin) / step));
           for (let c = i0; c <= i1; c++) { any = true; if (t < first[c]) first[c] = t; }
         }
         acc += seg;

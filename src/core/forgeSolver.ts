@@ -4,7 +4,7 @@
 // - El volumen desplazado estira axialmente el material aguas abajo (conservación de volumen).
 import { densify, type P2 } from "./geom";
 import { rAt } from "./profiles";
-import { type NcProgramSim, type ToolTable, type NcPass, buildPasses, setupOf } from "./ncsim";
+import { type NcProgramSim, type ToolTable, type NcPass, buildPasses, setupOf, dropSprayOnlyMoves } from "./ncsim";
 import { buildCoating, collectEvents, globalTime, headFrameAt, spraySpans, syncTimeline, type Coating, type HeadFrame, type ProgEvent, type SpraySpan, type SyncInfo } from "./timeline";
 
 export const HEAD2_PASS = 1000;
@@ -403,6 +403,8 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
 
   // trayectoria de corte
   const dual = !!inp.dual;
+  // M9 no impide conformar; solo se ignoran como pasada los avances con M9 que nunca tocan la pieza.
+  inp = { ...inp, nc: dropSprayOnlyMoves(inp.nc, opt.tools, outer0), nc2: inp.nc2 ? dropSprayOnlyMoves(inp.nc2, opt.tools, outer0) : inp.nc2 };
   const nc2 = dual ? inp.nc2 || null : null;
   const sync = syncTimeline(inp.nc, nc2);
   const headSims: NcProgramSim[] = nc2 ? [inp.nc, nc2] : [inp.nc];
@@ -773,7 +775,7 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
         h0.roller = sn.roller; h0.tool = sn.tool; h0.nose = sn.nose;
         h0.dia = setupOf(opt.tools, sn.tool).dia ?? 280;
         h0.active = sn.rollerActive; h0.force = sn.force;
-        if (h0.diecoat) sn.passLabel = "Diecoat";
+        if (h0.diecoat && !sn.rollerActive) sn.passLabel = "Diecoat";
         else if (!sn.rollerActive && h0.pass === 0) sn.passLabel = "Traslado";
       } else {
         // Fotograma inicial: conservar la vista sin rodillo.
@@ -811,8 +813,12 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
     }
   }
   let zc0 = zMandrelMin, zc1 = zMandrelMax;
-  for (const sn of snapshots) { zc0 = Math.min(zc0, sn.z[0]); zc1 = Math.max(zc1, sn.z[N - 1]); }
-  const coating = buildCoating(headSims, sync, opt.tools, Math.floor(zc0), Math.ceil(zc1));
+  let cz0 = Infinity, cz1 = -Infinity;
+  for (const sn of snapshots) {
+    zc0 = Math.min(zc0, sn.z[0]); zc1 = Math.max(zc1, sn.z[N - 1]);
+    cz0 = Math.min(cz0, sn.z[0]); cz1 = Math.max(cz1, sn.z[N - 1]);
+  }
+  const coating = buildCoating(headSims, sync, opt.tools, Math.floor(zc0), Math.ceil(zc1), cz0, cz1);
   // fijar fin de pasada
   for (const p of passFrames) if (p.startFrame < 0) { p.startFrame = snapshots.length - 1; p.endFrame = snapshots.length - 1; }
   const last = snapshots[snapshots.length - 1];

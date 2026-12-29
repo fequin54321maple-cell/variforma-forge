@@ -1,25 +1,38 @@
 // Dibujo 2D de rodillos por cabeza, trayectorias y diecoat.
 import type { P2 } from "./core/geom";
 import type { ForgeResult, Snapshot } from "./core/forgeSolver";
-import { rAt } from "./core/profiles";
 import { coatedRanges, headColor, SPRAY_HALF, type HeadFrame } from "./core/timeline";
 import { toolLabel } from "./core/tools";
 
 export const coatColor = (light: boolean) => (light ? "#ca8a04" : "#facc15");
 
-/** Radio de la superficie expuesta en z: cara exterior de la pieza o mandril. */
+/**
+ * Radio de la cara exterior del casting (preforma/pieza) en z, siguiendo su contorno actual.
+ * null fuera del casting: el diecoat nunca se deposita sobre el mandril.
+ */
 export function surfaceAt(res: ForgeResult, snap: Snapshot, z: number): number | null {
+  void res;
   const n = snap.z.length;
-  if (n > 1 && z >= snap.z[0] && z <= snap.z[n - 1]) {
+  if (n > 1 && z >= snap.z[0] - 1e-6 && z <= snap.z[n - 1] + 1e-6) {
     let lo = 0, hi = n - 1;
     while (hi - lo > 1) { const m = (lo + hi) >> 1; if (snap.z[m] <= z) lo = m; else hi = m; }
     const u = (z - snap.z[lo]) / ((snap.z[hi] - snap.z[lo]) || 1);
     const a = snap.rm[lo] + snap.t[lo], b = snap.rm[hi] + snap.t[hi];
     return a + (b - a) * u;
   }
-  const m = res.mandrel;
-  if (m.length && z >= m[0].z && z <= m[m.length - 1].z) return rAt(m, z);
   return null;
+}
+
+/** Punto de la cara exterior del casting más cercano en Z a la boquilla (hacia donde va el rocío). */
+export function castingTarget(snap: Snapshot, z: number): { z: number; r: number } | null {
+  const n = snap.z.length;
+  if (n < 2) return null;
+  const zc = Math.max(snap.z[0], Math.min(snap.z[n - 1], z));
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (snap.z[m] <= zc) lo = m; else hi = m; }
+  const u = (zc - snap.z[lo]) / ((snap.z[hi] - snap.z[lo]) || 1);
+  const a = snap.rm[lo] + snap.t[lo], b = snap.rm[hi] + snap.t[hi];
+  return { z: zc, r: a + (b - a) * u };
 }
 
 export interface Envelope { z0: number; z1: number; r1: number }
@@ -71,12 +84,14 @@ export function drawCoating2D(ctx: CanvasRenderingContext2D, res: ForgeResult, s
 }
 
 export function drawSpray2D(ctx: CanvasRenderingContext2D, res: ForgeResult, snap: Snapshot, hf: HeadFrame, c: P2, X: (z: number) => number, YY: (r: number) => number, light: boolean, phase: number) {
-  const surf = surfaceAt(res, snap, c.z) ?? rAt(res.mandrel, c.z);
-  const target = Math.min(surf, c.r - 4);
+  // El rocío va hacia el casting; si la boquilla está fuera de su tramo en Z, hacia el extremo más cercano.
+  const aim = castingTarget(snap, c.z);
+  const tz = aim ? aim.z : c.z;
+  const target = aim ? Math.min(aim.r, c.r - 4) : c.r - 30;
   const col = coatColor(light);
   ctx.save();
   const x0 = X(c.z), y0 = YY(c.r);
-  const xa = X(c.z - SPRAY_HALF * 1.6), xb = X(c.z + SPRAY_HALF * 1.6), yb = YY(target);
+  const xa = X(tz - SPRAY_HALF * 1.6), xb = X(tz + SPRAY_HALF * 1.6), yb = YY(target);
   const g = ctx.createLinearGradient(x0, y0, x0, yb);
   g.addColorStop(0, light ? "rgba(202,138,4,.55)" : "rgba(250,204,21,.6)");
   g.addColorStop(1, light ? "rgba(202,138,4,.12)" : "rgba(250,204,21,.15)");
@@ -87,7 +102,7 @@ export function drawSpray2D(ctx: CanvasRenderingContext2D, res: ForgeResult, sna
     const seed = (i * 0.6180339887 + hf.head * 0.31) % 1;
     const u = (seed + phase * 1.7 + i * 0.137) % 1;
     const spread = ((i * 0.7548776662) % 1) * 2 - 1;
-    const z = c.z + spread * SPRAY_HALF * 1.6 * u;
+    const z = c.z + (tz - c.z) * u + spread * SPRAY_HALF * 1.6 * u;
     const r = c.r + (target - c.r) * u;
     ctx.globalAlpha = 0.95 - 0.5 * u;
     ctx.beginPath(); ctx.arc(X(z), YY(r), 1.3 + (i % 3) * 0.45, 0, Math.PI * 2); ctx.fill();

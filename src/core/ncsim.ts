@@ -106,8 +106,9 @@ export function simulateNc(text: string): NcProgramSim {
       if (tWords.length && !isCancelTool(b.tool) && !tools.includes(tool)) tools.push(tool);
       if (b.kind !== "move" || !b.points || b.points.length < 2) continue;
       const g = b.g ?? 0;
-      // Los movimientos con diecoat encendido son de rociado: no conforman la pieza.
-      const rapid = g === 0 || b.diecoat;
+      // M9 no impide conformar: un G01/G02/G03 con diecoat encendido conforma si el rodillo toca la pieza.
+      // Solo los rápidos G00 son traslados.
+      const rapid = g === 0;
       if (!rapid && (!inCut || (moves.length && moves[moves.length - 1].tool !== tool))) { pass++; inCut = true; }
       if (rapid) inCut = false;
       const t = tool;
@@ -165,4 +166,54 @@ export function rollerDisks(passes: NcPass[], table: ToolTable, include: (p: NcP
     for (const c of p.centers) out.push({ z: c.z, r: c.r, R, pass: p.id, tool: p.tool });
   }
   return out;
+}
+
+/**
+ * Rociado sin contacto: un movimiento de avance hecho con M9 encendido que nunca acerca el rodillo
+ * a la pieza (p. ej. el barrido de diecoat lejos del casting) no es una pasada de conformado.
+ * Si ese movimiento toca la pieza, conforma normalmente aunque M9 siga encendido.
+ * Devuelve una copia; no modifica el programa original.
+ */
+export function dropSprayOnlyMoves(sim: NcProgramSim, table: ToolTable, outer: P2[]): NcProgramSim {
+  const cand = sim.moves.filter((m) => !m.rapid && m.diecoat);
+  if (!cand.length || outer.length < 2) return sim;
+  const out = outer.slice().sort((a, b) => a.z - b.z);
+  const distSeg = (p: P2, a: P2, b: P2) => {
+    const dz = b.z - a.z, dr = b.r - a.r, L = dz * dz + dr * dr;
+    const u = L < 1e-12 ? 0 : Math.max(0, Math.min(1, ((p.z - a.z) * dz + (p.r - a.r) * dr) / L));
+    return Math.hypot(p.z - (a.z + dz * u), p.r - (a.r + dr * u));
+  };
+  const gap = (c: P2) => {
+    let d = Infinity;
+    for (let i = 1; i < out.length; i++) d = Math.min(d, distSeg(c, out[i - 1], out[i]));
+    return d;
+  };
+  const touches = (m: NcMove) => {
+    const ts = setupOf(table, m.tool);
+    const pts = densify(m.pts.length ? m.pts : [], 0.5);
+    return pts.some((p) => gap({ z: p.z + ts.f2z, r: p.r + ts.f2x / 2 }) <= ts.nose + 0.6);
+  };
+  const sprayOnly = new Set(cand.filter((m) => !touches(m)));
+  if (!sprayOnly.size) return sim;
+  // Pasadas cuyos movimientos son todos de rociado sin contacto: se descartan y se renumeran las demás.
+  const byPass = new Map<number, NcMove[]>();
+  for (const m of sim.moves) if (!m.rapid) { const a = byPass.get(m.pass) || []; a.push(m); byPass.set(m.pass, a); }
+  const drop = new Set<number>();
+  for (const [id, ms] of byPass) if (ms.every((m) => sprayOnly.has(m))) drop.add(id);
+  if (!drop.size) return sim;
+  const renum = new Map<number, number>();
+  let k = 0;
+  for (const id of [...byPass.keys()].sort((a, b) => a - b)) if (!drop.has(id)) renum.set(id, ++k);
+  const moves = sim.moves.map((m) => {
+    if (m.rapid) return { ...m };
+    if (drop.has(m.pass)) return { ...m, rapid: true, pass: 0 };
+    return { ...m, pass: renum.get(m.pass) ?? m.pass };
+  });
+  const droppedLines = new Set(sim.moves.filter((m) => !m.rapid && drop.has(m.pass)).map((m) => m.line));
+  const track = sim.track?.map((b) => {
+    if (!b.cutting) return { ...b };
+    if (droppedLines.has(b.line)) return { ...b, cutting: false, pass: 0 };
+    return { ...b, pass: renum.get(b.pass) ?? b.pass };
+  });
+  return { ...sim, moves, track, cuttingCount: moves.filter((m) => !m.rapid).length };
 }
