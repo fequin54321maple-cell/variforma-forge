@@ -1,6 +1,7 @@
 // Vista 2D (Canvas) de la sección meridiana Z–R: mandril, preforma, pared formada, rodillo(s).
 import type { P2 } from "./core/geom";
 import type { ForgeResult, Snapshot } from "./core/forgeSolver";
+import { clampRoller, drawCoating2D, drawPaths2D, drawRoller2D, drawSpray2D, type Envelope } from "./overlay2d";
 import { type HeatScale, nodeColor, rgbCss, HEAT_LABELS, RISK_COLORS, RISK_NAMES, fmtVal } from "./colormap";
 
 export interface View2DState {
@@ -10,6 +11,8 @@ export interface View2DState {
   heads: 1 | 2;
   light: boolean;
   showPreform: boolean;
+  showCoat?: boolean;
+  phase?: number;
 }
 
 interface Theme { bg: string; grid: string; axis: string; text: string; muted: string; mandrel: string; mandrelFill: string; hatch: string; preform: string; roller: string; rollerFill: string; force: string }
@@ -23,6 +26,8 @@ export class View2D {
   zoom = 1; panX = 0; panY = 0;
   hover: { x: number; y: number } | null = null;
   state: View2DState | null = null;
+  private env: Envelope = { z0: 0, z1: 1, r1: 1 };
+  drawnHeads: { head: number; tool: string; nose: number; dia: number; diecoat: boolean; z: number; r: number }[] = [];
   private pointers = new Map<number, { x: number; y: number }>();
   private pinchDist = 0;
   onHover: ((info: string | null) => void) | null = null;
@@ -125,15 +130,24 @@ export class View2D {
     if (result.dxfContour) for (const p of result.dxfContour.outer) acc(p.z, p.r);
     for (const s of result.snapshots) {
       acc(s.z[0], 0); acc(s.z[s.z.length - 1], 0);
-      if (s.roller) acc(s.roller.z, s.roller.r + s.nose);
+      if (!result.dual && s.roller && s.rollerActive) acc(s.roller.z, s.roller.r + s.nose);
     }
+    for (const p of result.paths) if (!p.spray) for (const q of p.pts) acc(q.z, q.r + 12);
+    {
+      // Incluir el rociado sin dejar que las posiciones de casa encojan la vista.
+      const bz0 = zMin, bz1 = zMax, br = rMax;
+      for (const p of result.paths) if (p.spray) for (const q of p.pts) acc(Math.max(bz0 - 40, Math.min(bz1 + 40, q.z)), Math.min(br + 50, q.r + 8));
+      for (const s of result.snapshots) for (const hf of s.heads) if (hf.roller && hf.diecoat) acc(Math.max(bz0 - 40, Math.min(bz1 + 40, hf.roller.z)), Math.min(br + 50, hf.roller.r + 8));
+    }
+    this.env = { z0: zMin - 8, z1: zMax + 8, r1: rMax + 28 };
+    this.drawnHeads = [];
     for (let i = 0; i < snap.z.length; i++) rMax = Math.max(rMax, snap.rm[i] + snap.t[i]);
     const ts = result.tailstock;
     if (ts && ts.active) { acc(ts.z, ts.diameter / 2); acc(ts.z + ts.thickness, ts.diameter / 2); rMax = Math.max(rMax, ts.diameter / 2); }
     zMin -= 12; zMax += 12;
     const two = heads === 2;
-    const rLo = two ? -(rMax + 30) : -Math.max(12, rMax * 0.08);
-    const rHi = rMax + 30;
+    const rLo = two ? -(rMax + 40) : -Math.max(12, rMax * 0.08);
+    const rHi = rMax + 40;
     const ml = 46, mr = 78, mt = 26, mb = 34;
     const pw = Math.max(10, w - ml - mr), ph = Math.max(10, h - mt - mb);
     const base = Math.min(pw / (zMax - zMin), ph / (rHi - rLo));
@@ -321,39 +335,16 @@ export class View2D {
     ctx.moveTo(X(snap.z[n - 1]), YY(snap.rm[n - 1])); ctx.lineTo(X(snap.z[n - 1]), YY(snap.rm[n - 1] + snap.t[n - 1]));
     ctx.stroke();
 
-    // rodillo
-    if (snap.roller) {
-      const c = snap.roller;
-      const R = snap.nose;
-      const bodyR = R * 2.6;
-      ctx.save();
-      ctx.beginPath(); ctx.arc(X(c.z), YY(c.r), R * sc, 0, Math.PI * 2);
-      ctx.fillStyle = th.rollerFill; ctx.fill();
-      ctx.strokeStyle = snap.rollerActive ? th.force : th.roller; ctx.lineWidth = snap.rollerActive ? 2 : 1.4; ctx.stroke();
-      // cuerpo del rodillo hacia afuera
-      const outDir = sg > 0 ? -1 : 1; // en pantalla hacia arriba si sg>0
-      ctx.beginPath();
-      ctx.arc(X(c.z), YY(c.r) + outDir * (bodyR - R) * sc * 0.0, bodyR * sc, 0, Math.PI * 2);
-      ctx.globalAlpha = 0.35; ctx.strokeStyle = th.roller; ctx.lineWidth = 1; ctx.stroke();
-      ctx.globalAlpha = 1;
-      // centro
-      ctx.fillStyle = th.roller; ctx.beginPath(); ctx.arc(X(c.z), YY(c.r), 2, 0, Math.PI * 2); ctx.fill();
-      // flecha de fuerza
-      if (snap.rollerActive && snap.force > 0.05) {
-        const len = Math.min(70, 18 + snap.force * 0.6);
-        const x0 = X(c.z), y0 = YY(c.r + R) ;
-        const y1 = y0 + (sg > 0 ? -len : len) * -1 * -1;
-        const tipY = sg > 0 ? y0 + len : y0 - len;
-        void y1;
-        ctx.strokeStyle = th.force; ctx.fillStyle = th.force; ctx.lineWidth = 2.2;
-        ctx.beginPath(); ctx.moveTo(x0, sg > 0 ? y0 - len - 6 : y0 + len + 6); ctx.lineTo(x0, y0); ctx.stroke();
-        ctx.beginPath();
-        const dir = sg > 0 ? 1 : -1;
-        ctx.moveTo(x0, y0); ctx.lineTo(x0 - 5, y0 - dir * 9); ctx.lineTo(x0 + 5, y0 - dir * 9); ctx.closePath(); ctx.fill();
-        ctx.font = "600 11px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
-        ctx.fillText(snap.force.toFixed(1) + " kN", x0 + 8, sg > 0 ? y0 - len - 2 : y0 + len + 2);
-      }
-      ctx.restore();
+    const head: 0 | 1 = sg > 0 ? 0 : 1;
+    const showCoat = st.showCoat !== false;
+    if (showCoat) drawCoating2D(ctx, result, snap, X, YY, st.light);
+    drawPaths2D(ctx, result, head, X, YY, st.light, showCoat);
+    const hf = snap.heads[head];
+    if (hf && hf.roller) {
+      const { p, out } = clampRoller(hf.roller, this.env);
+      if (showCoat && hf.diecoat) drawSpray2D(ctx, result, snap, hf, p, X, YY, st.light, st.phase || 0);
+      drawRoller2D(ctx, result, hf, p, out, sg, X, YY, sc, st.light, showCoat);
+      this.drawnHeads.push({ head, tool: hf.tool, nose: hf.nose, dia: hf.dia, diecoat: showCoat && hf.diecoat, z: hf.roller.z, r: hf.roller.r });
     }
   }
 

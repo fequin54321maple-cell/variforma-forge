@@ -4,6 +4,16 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { ForgeResult, Snapshot } from "./core/forgeSolver";
 import type { P2 } from "./core/geom";
 import { type HeatScale, nodeColor } from "./colormap";
+import { Diecoat3D } from "./overlay3d";
+import { clampRoller, type Envelope } from "./overlay2d";
+import { headColor, type HeadFrame } from "./core/timeline";
+
+/** Cabeza 1 a la derecha y Cabeza 2 a la izquierda vistas desde la cámara. */
+function headAngle(k: number, dual: boolean) {
+  if (!dual) return -Math.PI / 2;
+  const cam = Math.atan2(-1, 0.75);
+  return cam + (k === 0 ? 1 : -1) * (Math.PI / 2) - (k === 0 ? 0.35 : -0.35);
+}
 
 export interface View3DState {
   result: ForgeResult;
@@ -13,6 +23,8 @@ export interface View3DState {
   light: boolean;
   cut: 360 | 270 | 180;
   spin: number; // ángulo de giro del husillo (rad)
+  showCoat?: boolean;
+  phase?: number;
 }
 
 export class View3D {
@@ -35,6 +47,8 @@ export class View3D {
   container: HTMLElement;
   fallback: HTMLElement;
   state: View3DState | null = null;
+  diecoat: Diecoat3D | null = null;
+  drawnHeads: { head: number; tool: string; nose: number; dia: number; diecoat: boolean; x: number; y: number; z: number }[] = [];
 
   constructor(container: HTMLElement, fallback: HTMLElement) {
     this.container = container;
@@ -53,6 +67,7 @@ export class View3D {
       this.scene.add(new THREE.AmbientLight(0xffffff, 0.75));
       const d1 = new THREE.DirectionalLight(0xffffff, 1.4); d1.position.set(300, -500, 600); this.scene.add(d1);
       const d2 = new THREE.DirectionalLight(0xffffff, 0.6); d2.position.set(-400, 300, -200); this.scene.add(d2);
+      this.diecoat = new Diecoat3D(this.scene);
       this.ok = true;
       fallback.hidden = true;
     } catch (e) {
@@ -96,6 +111,9 @@ export class View3D {
     const sn = s.snap;
     for (let i = 0; i < sn.z.length; i++) acc(sn.z[i], sn.rm[i] + sn.t[i]);
     if (sn.roller) acc(sn.roller.z, sn.roller.r + sn.nose);
+    let rollerOut = 0;
+    for (const q of s.result.snapshots) for (const hf of q.heads) if (hf.roller && hf.active) rollerOut = Math.max(rollerOut, hf.roller.r + hf.dia - 2 * hf.nose);
+    if (rollerOut > rMax) rMax = rMax + (rollerOut - rMax) * 0.6;
     const ts = s.result.tailstock;
     if (ts && ts.active) { acc(ts.z, ts.diameter / 2); acc(ts.z + ts.thickness * 1.9, ts.diameter / 2); }
     if (!Number.isFinite(zMin)) { zMin = 0; zMax = 200; }
@@ -253,15 +271,15 @@ export class View3D {
   }
 
   private buildRollers(s: View3DState) {
-    const count = s.heads === 2 ? 2 : 1;
+    const count = s.result.dual ? 2 : 1;
     while (this.rollers.length > count) { const g = this.rollers.pop()!; this.scene.remove(g); }
     while (this.rollers.length < count) {
       const g = new THREE.Group();
-      // Rodillo de conformado: disco con nariz toroidal, eje paralelo al husillo (Z).
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 56), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.9, roughness: 0.22 }));
+      // Rodillo de conformado: disco con nariz redondeada, eje paralelo al husillo (Z).
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 64), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.75, roughness: 0.3, transparent: true }));
       body.rotation.x = Math.PI / 2;
       body.name = "body";
-      const nose = new THREE.Mesh(new THREE.TorusGeometry(1, 1, 20, 72), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9, roughness: 0.2 }));
+      const nose = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.7, roughness: 0.25, transparent: true }));
       nose.name = "nose";
       const hub = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 32), new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.7, roughness: 0.4 }));
       hub.rotation.x = Math.PI / 2;
@@ -273,27 +291,61 @@ export class View3D {
       this.rollers.push(g);
     }
     const snap = s.snap;
+    const showCoat = s.showCoat !== false;
+    const env = this.envelope(s.result);
+    const nozzles: { hf: HeadFrame; ang: number; z: number; r: number }[] = [];
+    this.drawnHeads = [];
     this.rollers.forEach((g, k) => {
-      if (!snap.roller) { g.visible = false; return; }
+      const hf = snap.heads[k];
+      if (!hf || !hf.roller) { g.visible = false; return; }
       g.visible = true;
-      const R = snap.nose;
-      const rc = snap.roller.r;
-      const Rout = R * 3.0; // radio exterior del rodillo
-      const rAxis = rc + Rout;
-      const ang = -Math.PI / 2 + k * Math.PI; // lado de la cámara (-Y) y opuesto
-      g.position.set(rAxis * Math.cos(ang), rAxis * Math.sin(ang), snap.roller.z);
-      const w = Math.max(6, R * 1.3); // ancho axial del rodillo
+      const { p } = clampRoller(hf.roller, env);
+      const R = hf.nose;
+      const Rout = Math.max(R * 1.5, hf.dia / 2);
+      const ring = Rout - R;
+      const rAxis = p.r + ring;
+      const ang = headAngle(k, s.result.dual);
+      g.position.set(rAxis * Math.cos(ang), rAxis * Math.sin(ang), p.z);
+      const w = Math.max(4, R * 1.6);
+      const col = s.result.dual ? headColor(k, s.light) : "#cbd5e1";
+      const op = showCoat && hf.diecoat ? 0.25 : 1;
       const body = g.getObjectByName("body") as THREE.Mesh;
-      body.scale.set(Math.max(1, Rout - R), w, Math.max(1, Rout - R));
+      body.scale.set(Math.max(1, ring), w, Math.max(1, ring));
+      const bm = body.material as THREE.MeshStandardMaterial;
+      bm.color.set(col); bm.opacity = op;
       const nose = g.getObjectByName("nose") as THREE.Mesh;
-      nose.scale.set(Rout - R, Rout - R, R);
+      const key = R + ":" + ring;
+      if (nose.userData.key !== key) {
+        nose.geometry.dispose();
+        nose.geometry = new THREE.TorusGeometry(Math.max(0.5, ring), R, 16, 72);
+        nose.userData.key = key;
+      }
+      const nm = nose.material as THREE.MeshStandardMaterial;
+      nm.color.set(hf.active ? "#f43f5e" : col); nm.opacity = op;
       const hub = g.getObjectByName("hub") as THREE.Mesh;
-      hub.scale.set(R * 0.55, w * 1.8, R * 0.55);
+      const hr = Math.max(R * 0.8, Rout * 0.18);
+      hub.scale.set(hr, w * 2.2, hr);
       const mark = g.getObjectByName("mark") as THREE.Mesh;
-      mark.scale.set((Rout - R) * 0.8, w * 1.05, R * 0.35);
-      mark.position.set((Rout - R) * 0.45, 0, 0);
+      mark.scale.set(ring * 0.7, Math.max(2, R * 0.4), w * 1.08);
+      mark.position.set(ring * 0.5, 0, 0);
       g.rotation.z = s.spin * 2.5 + k;
+      nozzles.push({ hf, ang, z: p.z, r: p.r });
+      this.drawnHeads.push({ head: k, tool: hf.tool, nose: R, dia: hf.dia, diecoat: showCoat && hf.diecoat, x: g.position.x, y: g.position.y, z: g.position.z });
     });
+    this.diecoat?.update(s.result, snap, showCoat, s.light, s.cut, s.phase || 0, nozzles);
+  }
+
+  private envCache: { res: ForgeResult; env: Envelope } | null = null;
+  private envelope(res: ForgeResult): Envelope {
+    if (this.envCache?.res === res) return this.envCache.env;
+    let z0 = Infinity, z1 = -Infinity, r1 = 0;
+    const acc = (z: number, r: number) => { z0 = Math.min(z0, z); z1 = Math.max(z1, z); r1 = Math.max(r1, r); };
+    for (const p of res.mandrel) acc(p.z, p.r);
+    for (const p of res.preformOuter0) acc(p.z, p.r);
+    for (const p of res.paths) if (!p.spray) for (const q of p.pts) acc(q.z, q.r);
+    const env = { z0: z0 - 40, z1: z1 + 60, r1: r1 + 60 };
+    this.envCache = { res, env };
+    return env;
   }
 
   geometryInfo() {

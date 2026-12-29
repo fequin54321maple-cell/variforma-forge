@@ -14,7 +14,11 @@ Simulador visual de flow forming / metal spinning de rines, estilo FORGE simplif
 - Vistas **2D + 3D**, **Solo 2D**, **Solo 3D**; cortes 3D 360° / 270° / 180°; modo **1 cabeza / 2 cabezas**; **Plano claro CAD**.
 - Reproducción: Play/Pausa, velocidad, slider, salto por pasada.
 - Exportar **PNG**, **CSV** y **DXF 1:1** con **Guardar como** (diálogo nativo en PC; nombre + "Guardar en Archivos" en iPhone).
-- Demo sintética incluida (mandril, preforma y NC de 4 pasadas inventados).
+- **2 cabezas**: un programa NC por cabeza (o un archivo con `(HEAD1)`/`(HEAD2)`), sincronizados en la misma línea de tiempo con las esperas M100–M199.
+- **Cambio de herramienta**: cada `Txxyy` cambia el radio de nariz, el diámetro del rodillo y el offset F2. Tabla editable guardada en el navegador.
+- **Diecoat**: `M9` enciende y `M10` apaga el rociado, que deja una capa visible sobre la superficie pintada.
+- Lista de eventos con salto, lectura en vivo de X/Z/F/S y línea NC por cabeza, y aviso cuando el rodillo no toca la pieza.
+- Demo sintética incluida (mandril, preforma y NC inventados, para 1 y 2 cabezas).
 
 ## Desarrollo
 

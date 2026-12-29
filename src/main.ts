@@ -1,15 +1,17 @@
 // Variforma Forge · interfaz principal (100% local).
 import "./style.css";
 import type { P2 } from "./core/geom";
-import { simulateNc, defaultTool, type ToolTable, type NcProgramSim } from "./core/ncsim";
+import { simulateNc, type ToolTable, type NcProgramSim } from "./core/ncsim";
+import { DEFAULT_TOOLS, FALLBACK_TOOL, cloneTools, findTool, loadTools, normalizeTool, saveTools, toolLabel } from "./core/tools";
+import { HEAD_NAMES, fmtTime, headColor, splitHeads } from "./core/timeline";
 import { saveFile } from "./core/saveFile";
 import { buildDxf } from "./core/export";
 import {
   DEFAULT_ALIGN, DEFAULT_MANDREL, DEFAULT_PREFORM, mandrelParametric, preformParametric, profileFromDxf, profileFromStep,
   rAt, applyAlign, autoAlignPreformToMandrel, autoSeatDiameter, zRange, ncWorkZone, type AlignOpts, type MandrelParam, type PreformParam,
 } from "./core/profiles";
-import { DEMO_MANDREL, DEMO_PREFORM, demoNc } from "./core/demo";
-import { ALLOYS, DEFAULT_SOLVER, solveForge, innerSurface, outerSurface, type AlloyPreset, type ForgeResult } from "./core/forgeSolver";
+import { DEMO_MANDREL, DEMO_PREFORM, demoNc, demoNcDual } from "./core/demo";
+import { ALLOYS, DEFAULT_SOLVER, frameAtOrAfter, passName, solveForge, innerSurface, outerSurface, type AlloyPreset, type ForgeResult } from "./core/forgeSolver";
 import { heatScale, type HeatMode } from "./colormap";
 import { View2D } from "./view2d";
 import { View3D } from "./view3d";
@@ -31,8 +33,14 @@ const state = {
   ncName: "Demo sintética O9100",
   ncLoaded: false,
   nc: null as NcProgramSim | null,
-  tools: {} as ToolTable,
+  tools: loadTools() as ToolTable,
   enabled: new Set<number>(),
+  nc2Text: "",
+  nc2Name: "",
+  nc2Loaded: false,
+  nc2: null as NcProgramSim | null,
+  enabled2: new Set<number>(),
+  showCoat: true,
   heads: 1 as 1 | 2,
   alloy: { ...ALLOYS[0] } as AlloyPreset,
   tempC: 280,
@@ -251,49 +259,114 @@ function refitViews() {
   view3d.render();
 }
 
+const passesOf = (nc: NcProgramSim) => [...new Set(nc.moves.filter((m) => !m.rapid).map((m) => m.pass))];
+function ncSummary(name: string, nc: NcProgramSim, passes: number[]) {
+  const spray = (nc.track || []).some((b) => b.diecoat) ? " · diecoat" : "";
+  return name + " · " + passes.length + " pasadas · " + nc.cuttingCount + " movimientos de corte" + spray;
+}
+
 function parseNc() {
   try {
     state.nc = simulateNc(state.ncText);
-    for (const t of state.nc.tools) if (!state.tools[t]) state.tools[t] = defaultTool(t);
-    if (!state.nc.tools.length) state.tools["T0101"] ||= defaultTool("T0101");
-    const passes = [...new Set(state.nc.moves.filter((m) => !m.rapid).map((m) => m.pass))];
+    const passes = passesOf(state.nc);
     state.enabled = new Set(passes);
-    setStatus("stNc", state.ncName + " · " + passes.length + " pasadas · " + state.nc.cuttingCount + " movimientos de corte");
-    renderPassChecks(passes);
+    setStatus("stNc", ncSummary(state.ncName, state.nc, passes));
+    renderPassChecks(passes, "passChecks", state.enabled);
     renderTools();
   } catch (e) {
     setStatus("stNc", "Error al leer NC: " + (e instanceof Error ? e.message : String(e)), true);
   }
 }
 
-function renderPassChecks(passes: number[]) {
-  const box = $("passChecks");
+function parseNc2() {
+  if (!state.nc2Text) {
+    state.nc2 = null; state.enabled2 = new Set();
+    setStatus("stNc2", "Sin programa: carga el NC de Cabeza 2.");
+    $("passChecks2").innerHTML = "";
+    renderTools();
+    return;
+  }
+  try {
+    state.nc2 = simulateNc(state.nc2Text);
+    const passes = passesOf(state.nc2);
+    state.enabled2 = new Set(passes);
+    setStatus("stNc2", ncSummary(state.nc2Name, state.nc2, passes));
+    renderPassChecks(passes, "passChecks2", state.enabled2);
+    renderTools();
+  } catch (e) {
+    state.nc2 = null;
+    setStatus("stNc2", "Error al leer NC: " + (e instanceof Error ? e.message : String(e)), true);
+  }
+}
+
+function renderPassChecks(passes: number[], boxId: string, set: Set<number>) {
+  const box = $(boxId);
   box.innerHTML = "";
   for (const p of passes) {
     const l = document.createElement("label");
-    const c = document.createElement("input"); c.type = "checkbox"; c.checked = state.enabled.has(p); c.dataset.pass = String(p);
-    c.onchange = () => { if (c.checked) state.enabled.add(p); else state.enabled.delete(p); recompute(); };
+    const c = document.createElement("input"); c.type = "checkbox"; c.checked = set.has(p); c.dataset.pass = String(p);
+    c.onchange = () => { if (c.checked) set.add(p); else set.delete(p); recompute(); };
     l.append(c, document.createTextNode("P" + p));
     box.append(l);
   }
 }
 
+function usedTools(): string[] {
+  const all = [...(state.nc?.tools || []), ...(state.heads === 2 ? state.nc2?.tools || [] : [])];
+  return [...new Set(all)];
+}
+
 function renderTools() {
   const tb = $<HTMLTableSectionElement>("toolTable").querySelector("tbody")!;
   tb.innerHTML = "";
+  const used = usedTools();
+  const usedKeys = new Set(used.map((t) => findTool(state.tools, t)?.key).filter(Boolean));
   const tools = Object.keys(state.tools).sort();
   for (const t of tools) {
     const ts = state.tools[t];
     const tr = document.createElement("tr");
+    if (usedKeys.has(t)) tr.className = "used";
     tr.innerHTML = "<td>" + t + "</td>";
-    (["nose", "f2x", "f2z"] as const).forEach((k) => {
+    (["nose", "dia", "f2x", "f2z"] as const).forEach((k) => {
       const td = document.createElement("td");
-      const inp = document.createElement("input"); inp.type = "number"; inp.step = "0.1"; inp.value = String(ts[k]); inp.dataset.tool = t; inp.dataset.k = k;
-      inp.onchange = () => { const v = parseFloat(inp.value); if (Number.isFinite(v)) { (state.tools[t] as any)[k] = v; recompute(); } };
+      const inp = document.createElement("input"); inp.type = "number"; inp.step = k === "dia" ? "1" : "0.1"; inp.value = String(ts[k] ?? FALLBACK_TOOL.dia); inp.dataset.tool = t; inp.dataset.k = k;
+      inp.setAttribute("aria-label", t + " " + k);
+      inp.onchange = () => {
+        const v = parseFloat(inp.value);
+        if (!Number.isFinite(v) || ((k === "nose" || k === "dia") && v <= 0)) { inp.value = String(state.tools[t][k]); toast("Valor no válido para " + t + "."); return; }
+        state.tools[t][k] = v; saveTools(state.tools); recompute(true);
+      };
       td.append(inp); tr.append(td);
     });
+    const td = document.createElement("td");
+    const del = document.createElement("button"); del.type = "button"; del.className = "tool-del"; del.textContent = "✕"; del.title = "Quitar " + t;
+    del.onclick = () => {
+      if (Object.keys(state.tools).length <= 1) { toast("Debe quedar al menos una herramienta."); return; }
+      delete state.tools[t]; saveTools(state.tools); renderTools(); recompute(true);
+    };
+    td.append(del); tr.append(td);
     tb.append(tr);
   }
+  const missing = used.filter((t) => !findTool(state.tools, t));
+  const warn = $("stTools");
+  warn.innerHTML = "";
+  if (missing.length) {
+    warn.append(document.createTextNode("No encontré " + missing.join(", ") + " en la tabla; uso un rodillo por defecto (R12 · Ø280, sin F2). "));
+    for (const t of missing) {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn mini"; b.textContent = "+ " + t;
+      b.onclick = () => addTool(t);
+      warn.append(b, document.createTextNode(" "));
+    }
+  }
+}
+
+function addTool(code: string) {
+  const key = normalizeTool(code);
+  if (!key) { toast("Escribe un código como T0303."); return; }
+  if (state.tools[key]) { toast(key + " ya está en la tabla."); return; }
+  state.tools[key] = { ...FALLBACK_TOOL };
+  saveTools(state.tools); renderTools(); recompute(true);
+  $<HTMLInputElement>("newTool").value = "";
 }
 
 function renderAlloy() {
@@ -321,6 +394,7 @@ function recompute(keepProgress = false) {
     state.result = solveForge(
       {
         mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc,
+        dual: state.heads === 2, nc2: state.heads === 2 ? state.nc2 : null, enabledPasses2: state.enabled2,
         radialAdjusted: num("pDx", 0) !== 0 || num("mDx", 0) !== 0 || (state.preformSrc.kind === "dxf" && $<HTMLSelectElement>("pDxfY").value === "radius"), realPreform: state.preformSrc.kind !== "param", dxfPreform: state.preformSrc.kind === "dxf",
         tailstock: {
           active: $<HTMLInputElement>("tsActive").checked,
@@ -348,6 +422,13 @@ function recompute(keepProgress = false) {
   setStatus("stCalc", "Cálculo: " + res.calcMs.toFixed(0) + " ms · " + res.snapshots.length + " fotogramas · " + res.nodeCount + " nodos · total " + (performance.now() - t0).toFixed(0) + " ms");
   renderPassButtons();
   renderAlerts();
+  renderEvents();
+  renderMarks();
+  if (res.dual) {
+    const sy = res.sync;
+    setStatus("stSync", !state.nc2 ? "Solo se simula Cabeza 1 hasta que cargues Cabeza 2."
+      : "Ciclo " + fmtTime(sy.total) + " · " + (sy.pairs.length ? sy.pairs.length + " esperas sincronizadas (" + sy.codes.map((c) => "M" + c).join(", ") + ")" : "sin esperas M100–M199 comunes: ambas arrancan juntas") + (sy.issues.length ? " · " + sy.issues.join(" ") : ""), sy.issues.length > 0);
+  }
   updateRemoveButtons();
   {
     const ts = res.tailstock;
@@ -370,13 +451,14 @@ function renderPassButtons() {
   const box = $("passBtns");
   box.innerHTML = "";
   const res = state.result; if (!res) return;
-  const mk = (label: string, frame: number, id: string) => {
-    const b = document.createElement("button"); b.className = "btn mini"; b.textContent = label; b.dataset.frame = String(frame); b.id = id;
+  const mk = (label: string, frame: number, id: string, cls = "") => {
+    const b = document.createElement("button"); b.className = "btn mini" + cls; b.textContent = label; b.dataset.frame = String(frame); b.id = id;
     b.onclick = () => { pause(); setFrame(frame); };
     box.append(b);
   };
   mk("Inicio", 0, "pbStart");
-  for (const p of res.passes) if (p.enabled) mk("P" + p.id, Math.max(0, p.startFrame), "pbP" + p.id);
+  const ps = res.dual ? res.passes.slice().sort((a, b) => a.startFrame - b.startFrame) : res.passes;
+  for (const p of ps) if (p.enabled) mk(passName(p.id, res.dual), Math.max(0, p.startFrame), "pbP" + p.id, res.dual ? (p.head ? " h2p" : " h1p") : "");
   mk("Final", res.snapshots.length - 1, "pbEnd");
 }
 
@@ -395,13 +477,74 @@ function setFrame(f: number) {
 }
 
 let spin = 0;
+let phase = 0;
+function view3dState() {
+  const res = state.result!;
+  return { result: res, snap: res.snapshots[state.frame], scale, heads: state.heads, light: state.light, cut: state.cut, spin, showCoat: state.showCoat, phase };
+}
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+
+function renderLive() {
+  const res = state.result; if (!res) return;
+  const s = res.snapshots[state.frame];
+  const f1 = (v: number | null, d = 2) => (v == null ? "—" : v.toFixed(d));
+  $("liveHeads").innerHTML = s.heads.map((h) => {
+    const name = res.dual ? '<i class="hdot h' + (h.head + 1) + '"></i>' : "";
+    const tl = toolLabel(h.tool, { nose: h.nose, dia: h.dia, f2x: 0, f2z: 0 });
+    const dc = '<span class="dc' + (h.diecoat ? " on" : "") + '" data-dc="' + h.head + '">Diecoat ' + (h.diecoat ? "ON" : "OFF") + "</span>";
+    const wt = h.waiting != null ? ' <span class="wt">Espera M' + h.waiting + "</span>" : h.done ? " · Fin" : "";
+    const coords = "X" + f1(h.x) + " Z" + f1(h.z) + " F" + f1(h.f, 0) + " S" + f1(h.s, 0);
+    return '<div class="lh' + (res.dual ? " h" + (h.head + 1) : "") + '" data-head="' + h.head + '">' +
+      '<div class="r1">' + name + '<span class="tool">' + (res.dual ? "C" + (h.head + 1) + " · " : "") + tl + "</span> " + dc + wt +
+      "</div>" +
+      '<div class="r2">' + coords + " · L" + h.line + " " + esc(h.text) + "</div></div>";
+  }).join("");
+  let cur = -1;
+  res.events.forEach((e, i) => { if (e.frame <= state.frame) cur = i; });
+  document.querySelectorAll<HTMLElement>("#eventList .ev").forEach((el, i) => el.classList.toggle("cur", i === cur));
+}
+
+function renderEvents() {
+  const res = state.result; if (!res) return;
+  const box = $("eventList");
+  box.innerHTML = "";
+  if (!res.events.length) { box.innerHTML = '<div class="status">Sin eventos.</div>'; return; }
+  res.events.forEach((e, i) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "ev " + e.kind; b.dataset.frame = String(e.frame); b.dataset.i = String(i);
+    b.innerHTML = '<span class="t">' + fmtTime(e.t) + "</span>" + (res.dual ? '<i class="hdot h' + (e.head + 1) + '"></i>' : "") + '<span class="l">' + (res.dual ? "C" + (e.head + 1) + " " : "") + esc(e.label) + "</span>";
+    b.onclick = () => { pause(); setFrame(e.frame); };
+    box.append(b);
+  });
+}
+
+function renderMarks() {
+  const res = state.result; if (!res) return;
+  const n = Math.max(1, res.snapshots.length - 1);
+  const pct = (f: number) => ((100 * f) / n).toFixed(2) + "%";
+  const out: string[] = [];
+  for (const sp of res.sprays) {
+    const a = frameAtOrAfter(res.snapshots, sp.t0, !res.dual), b = frameAtOrAfter(res.snapshots, sp.t1, !res.dual);
+    out.push('<i class="spray" style="left:' + pct(a) + ";width:" + pct(Math.max(1, b - a)) + '"></i>');
+  }
+  for (const e of res.events) if (e.kind === "tool") out.push('<i class="tool" style="left:' + pct(e.frame) + '"></i>');
+  $("marks").innerHTML = out.join("");
+}
+
+function jumpEvent(dir: 1 | -1) {
+  const res = state.result; if (!res) return;
+  const frames = [...new Set(res.events.map((e) => e.frame))].sort((a, b) => a - b);
+  const f = dir > 0 ? frames.find((x) => x > state.frame) : frames.reverse().find((x) => x < state.frame);
+  if (f == null) { toast(dir > 0 ? "No hay más eventos." : "No hay eventos anteriores."); return; }
+  pause(); setFrame(f);
+}
 function draw() {
   const res = state.result; if (!res) return;
   const snap = res.snapshots[state.frame];
-  view2d.setState({ result: res, snap, scale, heads: state.heads, light: state.light, showPreform: state.showPreform });
+  view2d.setState({ result: res, snap, scale, heads: state.heads, light: state.light, showPreform: state.showPreform, showCoat: state.showCoat, phase });
   view3d.resize();
-  view3d.setState({ result: res, snap, scale, heads: state.heads, light: state.light, cut: state.cut, spin });
+  view3d.setState(view3dState());
   $("frameLbl").textContent = state.frame + " / " + (res.snapshots.length - 1) + " · " + snap.passLabel;
+  renderLive();
   renderCards();
   drawForce();
 }
@@ -410,7 +553,9 @@ function renderCards() {
   const res = state.result; if (!res) return;
   const s = res.snapshots[state.frame];
   const dl = s.length - res.length0;
-  const alertsNow = res.alerts.filter((a) => a.pass <= s.pass || s.pass === 0 && false).length;
+  const alertsNow = res.dual
+    ? res.alerts.filter((a) => { const p = res.passes.find((q) => q.id === a.pass); return !p || p.startFrame <= state.frame; }).length
+    : res.alerts.filter((a) => a.pass <= s.pass || s.pass === 0 && false).length;
   const cards: [string, string, boolean?][] = [
     ["Largo inicial → actual", res.length0.toFixed(1) + " → " + s.length.toFixed(1) + " mm"],
     ["Estiramiento", (dl >= 0 ? "+" : "") + dl.toFixed(1) + " mm"],
@@ -439,6 +584,16 @@ function drawForce() {
   const Y = (v: number) => h - 14 - ((h - 22) * v) / mx;
   // bandas de pasada
   for (const p of res.passes) if (p.enabled && p.id % 2 === 0) { g.fillStyle = state.light ? "#f1f5f9" : "#111c30"; g.fillRect(X(p.startFrame), 0, X(p.endFrame) - X(p.startFrame), h); }
+  for (const sp of res.sprays) {
+    const a = frameAtOrAfter(snaps, sp.t0, !res.dual), b = frameAtOrAfter(snaps, sp.t1, !res.dual);
+    g.fillStyle = "rgba(250,204,21,.35)"; g.fillRect(X(a), 0, Math.max(2, X(b) - X(a)), h);
+  }
+  g.lineWidth = 1.2;
+  for (const e of res.events) if (e.kind === "tool") {
+    g.strokeStyle = res.dual ? headColor(e.head, state.light) : "#a78bfa";
+    g.setLineDash([2, 2]); g.beginPath(); g.moveTo(X(e.frame), 0); g.lineTo(X(e.frame), h); g.stroke(); g.setLineDash([]);
+    g.fillStyle = g.strokeStyle; g.fillRect(X(e.frame) - 2, 0, 4, 4);
+  }
   g.strokeStyle = "#f97316"; g.lineWidth = 1.5; g.beginPath();
   snaps.forEach((s, i) => (i ? g.lineTo(X(i), Y(s.force)) : g.moveTo(X(i), Y(s.force))));
   g.stroke();
@@ -464,7 +619,12 @@ function tick(ts: number) {
       else setFrame(state.frame + step);
     }
     spin += dt * 2.2 * state.speed;
-    if (view3d.ok) view3d.setState({ result: state.result, snap: state.result.snapshots[state.frame], scale, heads: state.heads, light: state.light, cut: state.cut, spin });
+    phase += dt;
+    if (view3d.ok) view3d.setState(view3dState());
+  } else if (state.showCoat && state.result && state.result.snapshots[state.frame]?.heads.some((q) => q.diecoat)) {
+    phase += dt;
+    if (view2d.state) { view2d.state.phase = phase; view2d.draw(); }
+    if (view3d.ok) view3d.setState(view3dState());
   } else if (view3d.ok && view3d.controls) {
     view3d.render();
   }
@@ -499,7 +659,10 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
       const text = await readFile(f);
       const k = kindOf(f.name, text);
       if (role === "nc") {
-        state.ncText = text; state.ncName = f.name; state.ncLoaded = true; parseNc();
+        if (!loadDualFile(text, f.name)) {
+          state.ncText = text; state.ncName = f.name; state.ncLoaded = true; parseNc();
+          if (state.heads === 2 && state.nc2 && !state.nc2Loaded) { state.nc2Text = ""; state.nc2Name = ""; parseNc2(); }
+        }
       } else {
         if (k === "nc") throw new Error("Formato no reconocido: usa .STP, .STEP o .DXF");
         const loaded: Loaded = { kind: k, text, name: f.name };
@@ -538,6 +701,7 @@ function updateRemoveButtons() {
   $<HTMLButtonElement>("btnRemoveMandrel").disabled = state.mandrelSrc.kind === "param";
   $<HTMLButtonElement>("btnRemovePreform").disabled = state.preformSrc.kind === "param";
   $<HTMLButtonElement>("btnRemoveNc").disabled = !state.ncLoaded;
+  $<HTMLButtonElement>("btnRemoveNc2").disabled = !state.nc2Text;
 }
 
 function removeMandrel() {
@@ -565,23 +729,78 @@ function removePreform() {
   refitViews();
   toast("Preforma quitada: se usa la preforma paramétrica sobre el mandril.");
 }
+function setDemo1() {
+  if (state.heads === 2) { state.ncText = demoNcDual()[0]; state.ncName = "Demo sintética O9201"; }
+  else { state.ncText = demoNc(); state.ncName = "Demo sintética O9100"; }
+  state.ncLoaded = false;
+}
+function setDemo2() { state.nc2Text = demoNcDual()[1]; state.nc2Name = "Demo sintética O9202"; state.nc2Loaded = false; }
+
+function loadDualFile(text: string, name: string): boolean {
+  const sp = splitHeads(text);
+  if (!sp.found) return false;
+  setHeads(2, false);
+  state.ncText = sp.head1; state.ncName = name + " · HEAD1"; state.ncLoaded = true;
+  state.nc2Text = sp.head2; state.nc2Name = name + " · HEAD2"; state.nc2Loaded = true;
+  parseNc(); parseNc2();
+  toast("Archivo de dos canales: repartido en Cabeza 1 y Cabeza 2.");
+  return true;
+}
+
+function setHeads(n: 1 | 2, refresh = true) {
+  state.heads = n;
+  document.querySelectorAll<HTMLElement>("[data-heads]").forEach((x) => x.classList.toggle("active", x.dataset.heads === String(n)));
+  const two = n === 2;
+  $("secNc").classList.toggle("dual", two);
+  $("headTitle1").hidden = !two; $("headBox2").hidden = !two; $("dualOpts").hidden = !two;
+  $("lblNc").textContent = two ? "📂 Cargar Cabeza 1" : "📂 Cargar programa NC";
+  if (!refresh) return;
+  if (!state.ncLoaded) setDemo1();
+  if (two && !state.nc2Loaded) {
+    if (!state.ncLoaded) setDemo2(); else { state.nc2Text = ""; state.nc2Name = ""; }
+  }
+  if (!state.ncLoaded) parseNc();
+  parseNc2();
+  recompute(true);
+}
+
+function removeNc2() {
+  state.nc2Text = ""; state.nc2Name = ""; state.nc2Loaded = false;
+  $<HTMLInputElement>("fileNc2").value = "";
+  parseNc2(); recompute(); refitViews();
+  toast("Programa de Cabeza 2 quitado.");
+}
+
+function swapHeads() {
+  if (!state.nc2Text) { toast("Primero carga un programa en Cabeza 2."); return; }
+  [state.ncText, state.nc2Text] = [state.nc2Text, state.ncText];
+  [state.ncName, state.nc2Name] = [state.nc2Name, state.ncName];
+  [state.ncLoaded, state.nc2Loaded] = [state.nc2Loaded, state.ncLoaded];
+  parseNc(); parseNc2(); recompute(); refitViews();
+  toast("Programas de " + HEAD_NAMES[0] + " y " + HEAD_NAMES[1] + " intercambiados.");
+}
+
 function removeNc() {
-  state.ncText = demoNc(); state.ncName = "Demo sintética O9100"; state.ncLoaded = false; state.ncLoaded = false;
+  setDemo1();
+  if (state.heads === 2 && !state.nc2Loaded) { setDemo2(); }
   $<HTMLInputElement>("fileNc").value = "";
-  state.tools = {};
   parseNc();
+  parseNc2();
   if (state.preformSrc.kind !== "param" && !state.preformManual) autoAlignPreform(false);
   recompute();
   refitViews();
   toast("Programa NC quitado: se usa el programa de demo.");
 }
 
-function loadDemo() {
+function loadDemo(heads: 1 | 2 = 1) {
+  setHeads(heads, false);
+  state.nc2Text = ""; state.nc2Name = ""; state.nc2Loaded = false;
+  if (heads === 2) setDemo2();
   state.mandrelSrc = { kind: "param", name: "Paramétrico (demo)" };
   state.preformSrc = { kind: "param", name: "Paramétrica (demo)" };
   state.mandrelParam = { ...DEMO_MANDREL };
   state.preformParam = { ...DEMO_PREFORM };
-  state.ncText = demoNc(); state.ncName = "Demo sintética O9100";
+  setDemo1();
   setDz("mDz", 0); setDz("pDz", 0);
   resetRadial("mandrel"); resetRadial("preform");
   $<HTMLSelectElement>("pDxfY").value = "diameter";
@@ -589,9 +808,9 @@ function loadDemo() {
   $<HTMLInputElement>("mInner").checked = false; $("mInnerWrap").hidden = true;
   state.preformManual = false;
   setStatus("stAlignP", "Al cargar una preforma .STP/.DXF se alinea sola sobre el mandril."); setStatus("stAlignM", "");
-  state.tools = {};
   fillParamInputs();
   parseNc();
+  parseNc2();
   recompute();
   setFrame(0);
   play();
@@ -643,7 +862,56 @@ function buildProfileDxf(): string {
 
 // ---------- eventos ----------
 function bindUI() {
-  $("btnDemo").onclick = () => loadDemo();
+  $("btnDemo").onclick = () => loadDemo(1);
+  $("btnDemo2").onclick = () => loadDemo(2);
+  $("btnPrevEv").onclick = () => jumpEvent(-1);
+  $("btnNextEv").onclick = () => jumpEvent(1);
+  const setCoat = (on: boolean) => {
+    state.showCoat = on;
+    $<HTMLInputElement>("showCoat").checked = on;
+    $("btnCoat").classList.toggle("active", on); $("btnCoat").setAttribute("aria-pressed", String(on));
+    draw();
+  };
+  $("btnCoat").onclick = () => setCoat(!state.showCoat);
+  $<HTMLInputElement>("showCoat").onchange = (e) => setCoat((e.target as HTMLInputElement).checked);
+  $("btnAddTool").onclick = () => addTool($<HTMLInputElement>("newTool").value);
+  $("btnResetTools").onclick = () => { state.tools = cloneTools(DEFAULT_TOOLS); saveTools(state.tools); renderTools(); recompute(true); toast("Tabla de herramientas restablecida."); };
+  $("btnRemoveNc2").onclick = () => removeNc2();
+  $("btnSwapHeads").onclick = () => swapHeads();
+  $<HTMLInputElement>("fileNc2").addEventListener("change", async (ev) => {
+    const inp = ev.target as HTMLInputElement;
+    const f = inp.files?.[0]; if (!f) return;
+    try {
+      const text = await readFile(f);
+      if (!loadDualFile(text, f.name)) { state.nc2Text = text; state.nc2Name = f.name; state.nc2Loaded = true; parseNc2(); }
+      recompute(); refitViews();
+    } catch (e) { setStatus("stNc2", "Error: " + (e instanceof Error ? e.message : String(e)), true); }
+    inp.value = "";
+  });
+  $<HTMLInputElement>("fileNcBoth").addEventListener("change", async (ev) => {
+    const inp = ev.target as HTMLInputElement;
+    const fs = [...(inp.files || [])];
+    inp.value = "";
+    if (!fs.length) return;
+    try {
+      const items = await Promise.all(fs.slice(0, 2).map(async (f) => ({ name: f.name, text: await readFile(f) })));
+      if (items.length === 1) {
+        if (!loadDualFile(items[0].text, items[0].name)) { toast("Elige dos archivos o uno con (HEAD1) y (HEAD2)."); return; }
+      } else {
+        const hint = (n: string) => (/(HEAD|CABEZA|CAB|PATH|C)\s*[-_ ]?2(?!\d)|_2(\.|$)/i.test(n) ? 2 : /(HEAD|CABEZA|CAB|PATH|C)\s*[-_ ]?1(?!\d)|_1(\.|$)/i.test(n) ? 1 : 0);
+        const lean = (t: string) => (/\bT\s*0*(?:5|205)(?!\d)/i.test(t) ? 10 : 0) - (/\bM\s*0*9(?!\d)/i.test(t) ? 2 : 0);
+        let [a, b] = items;
+        const ha = hint(a.name), hb = hint(b.name);
+        if (ha === 2 || hb === 1 || (!ha && !hb && lean(b.text) > lean(a.text))) [a, b] = [b, a];
+        state.ncText = a.text; state.ncName = a.name; state.ncLoaded = true;
+        state.nc2Text = b.text; state.nc2Name = b.name; state.nc2Loaded = true;
+        parseNc(); parseNc2();
+        toast("Cabeza 1: " + a.name + " · Cabeza 2: " + b.name);
+      }
+      if (state.preformSrc.kind !== "param" && !state.preformManual) autoAlignPreform(false);
+      recompute(); refitViews();
+    } catch (e) { toast("Error: " + (e instanceof Error ? e.message : String(e))); }
+  });
   $("btnPlay").onclick = () => (state.playing ? pause() : play());
   $<HTMLInputElement>("slider").oninput = (e) => { pause(); setFrame(parseInt((e.target as HTMLInputElement).value, 10)); };
   document.querySelectorAll<HTMLButtonElement>("[data-speed]").forEach((b) => b.onclick = () => {
@@ -656,9 +924,7 @@ function bindUI() {
     requestAnimationFrame(() => { view2d.draw(); view3d.resize(); view3d.render(); drawForce(); });
   });
   document.querySelectorAll<HTMLButtonElement>("[data-heads]").forEach((b) => b.onclick = () => {
-    state.heads = b.dataset.heads === "2" ? 2 : 1;
-    document.querySelectorAll("[data-heads]").forEach((x) => x.classList.toggle("active", x === b));
-    recompute(true);
+    setHeads(b.dataset.heads === "2" ? 2 : 1);
   });
   document.querySelectorAll<HTMLButtonElement>(".cut").forEach((b) => b.onclick = () => {
     state.cut = parseInt(b.dataset.cut!, 10) as 360 | 270 | 180;
@@ -778,6 +1044,11 @@ function bindUI() {
   setFrame, recompute,
   geometry() {
     return { view2d: view2d.geometryInfo(), view3d: view3d.geometryInfo() };
+  },
+  heads() {
+    const r = state.result; if (!r) return null;
+    const s = r.snapshots[state.frame];
+    return { frame: state.frame, time: s.time, dual: r.dual, heads: s.heads, v2d: view2d.drawnHeads, v3d: view3d.drawnHeads, sprays3d: view3d.diecoat?.activeSprays ?? 0, coat3d: view3d.diecoat?.coatVisible ?? false, events: r.events, sprays: r.sprays, sync: { codes: r.sync.codes, pairs: r.sync.pairs, total: r.sync.total } };
   },
   summary() {
     const r = state.result; if (!r) return null;

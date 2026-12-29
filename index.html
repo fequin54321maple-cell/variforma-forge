@@ -31,7 +31,8 @@
         <div class="side-head"><b>Parámetros</b><button id="btnCloseSide" class="btn icon" aria-label="Cerrar">✕</button></div>
         <section>
           <button id="btnDemo" class="btn primary wide">📋 Cargar demo</button>
-          <p class="hint">Demo sintética: mandril + preforma + NC de 4 pasadas (datos inventados).</p>
+          <button id="btnDemo2" class="btn wide demo2" type="button">📋 Cargar demo 2 cabezas</button>
+          <p class="hint">Demo sintética: mandril + preforma + NC (datos inventados).</p>
         </section>
         <section>
           <h3>Modo de máquina</h3>
@@ -129,11 +130,28 @@
             <div class="status" id="stRadialP" aria-live="polite"></div>
           </div>
         </section>
-        <section>
+        <section id="secNc">
           <h3>Programa NC (.NCD / .NC / .TXT)</h3>
-          <div class="file-row"><label class="file-btn">📂 Cargar programa NC<input id="fileNc" type="file" /></label><button id="btnRemoveNc" class="btn remove" type="button" disabled title="Quitar el programa NC cargado y volver al de demo">🗑 Quitar</button></div>
-          <div class="status" id="stNc">Demo sintética O9100</div>
-          <div id="passChecks" class="checks"></div>
+          <div class="head-box" id="headBox1">
+            <div class="head-title" id="headTitle1" hidden><i class="hdot h1"></i>Cabeza 1</div>
+            <div class="file-row"><label class="file-btn"><span id="lblNc">📂 Cargar programa NC</span><input id="fileNc" type="file" /></label><button id="btnRemoveNc" class="btn remove" type="button" disabled title="Quitar el programa NC cargado y volver al de demo">🗑 Quitar</button></div>
+            <div class="status" id="stNc">Demo sintética O9100</div>
+            <div id="passChecks" class="checks"></div>
+          </div>
+          <div class="head-box h2box" id="headBox2" hidden>
+            <div class="head-title"><i class="hdot h2"></i>Cabeza 2</div>
+            <div class="file-row"><label class="file-btn">📂 Cargar Cabeza 2<input id="fileNc2" type="file" /></label><button id="btnRemoveNc2" class="btn remove" type="button" disabled title="Quitar el programa de Cabeza 2">🗑 Quitar</button></div>
+            <div class="status" id="stNc2">Sin programa</div>
+            <div id="passChecks2" class="checks"></div>
+          </div>
+          <div id="dualOpts" hidden>
+            <div class="auto-actions">
+              <label class="file-btn mini-file">📂 Cargar ambos<input id="fileNcBoth" type="file" multiple /></label>
+              <button id="btnSwapHeads" class="btn mini" type="button" title="Intercambiar los programas de Cabeza 1 y Cabeza 2">⇄ Intercambiar</button>
+            </div>
+            <div class="status" id="stSync"></div>
+            <p class="hint">Un archivo con (HEAD1) y (HEAD2) se reparte solo. Las esperas M100–M199 sincronizan ambas cabezas.</p>
+          </div>
         </section>
         <section id="secTailstock">
           <h3>Contrapunto (Tailstock)</h3>
@@ -154,8 +172,14 @@
         </section>
         <section>
           <h3>Herramientas y offsets F2</h3>
-          <table id="toolTable" class="tools"><thead><tr><th>Herr.</th><th>R nariz</th><th>F2 X (Ø)</th><th>F2 Z</th></tr></thead><tbody></tbody></table>
-          <p class="hint">X, Z del NC = centro del radio de nariz. F2 X en diámetro.</p>
+          <table id="toolTable" class="tools"><thead><tr><th>Herr.</th><th>R</th><th>Ø</th><th>F2 X</th><th>F2 Z</th><th></th></tr></thead><tbody></tbody></table>
+          <div class="status warn" id="stTools" aria-live="polite"></div>
+          <div class="tool-add">
+            <input id="newTool" type="text" placeholder="T0303" maxlength="5" aria-label="Código de herramienta" autocapitalize="characters" />
+            <button id="btnAddTool" class="btn mini" type="button">+ Agregar</button>
+            <button id="btnResetTools" class="btn mini" type="button" title="Volver a T0101 y T0205">Restablecer</button>
+          </div>
+          <p class="hint">Txxyy: xx herramienta, yy offset. X, Z del NC = centro del radio de nariz. F2 X en diámetro. Se guarda en este navegador.</p>
         </section>
         <section>
           <h3>Material y proceso</h3>
@@ -181,6 +205,11 @@
             <option value="risk">Riesgo / Contacto</option>
           </select>
           <label class="chk"><input id="showPreform" type="checkbox" checked /> Ver preforma inicial (punteada)</label>
+          <label class="chk"><input id="showCoat" type="checkbox" checked /> Mostrar diecoat (M9 / M10)</label>
+        </section>
+        <section id="secEvents">
+          <h3>Eventos del programa</h3>
+          <div id="eventList" class="events"></div>
         </section>
         <section>
           <h3>Alertas</h3>
@@ -213,10 +242,23 @@
           <button class="btn seg-btn active" data-speed="1">1×</button>
           <button class="btn seg-btn" data-speed="2">2×</button>
         </div>
-        <input id="slider" type="range" min="0" max="100" value="0" step="1" aria-label="Avance" />
+        <div class="slider-wrap">
+          <input id="slider" type="range" min="0" max="100" value="0" step="1" aria-label="Avance" />
+          <div id="marks" class="marks" aria-hidden="true"></div>
+        </div>
         <span id="frameLbl" class="mono">0 / 0</span>
       </div>
-      <div class="controls passes" id="passBtns"></div>
+      <div class="live" id="liveBar">
+        <div id="liveHeads" class="live-heads"></div>
+      </div>
+      <div class="pass-row">
+        <div class="ev-nav">
+          <button id="btnPrevEv" class="btn mini" type="button" title="Evento anterior" aria-label="Evento anterior">⏮</button>
+          <button id="btnNextEv" class="btn mini" type="button" title="Evento siguiente" aria-label="Evento siguiente">⏭</button>
+          <button id="btnCoat" class="btn mini active" type="button" title="Mostrar u ocultar el diecoat" aria-pressed="true">💧</button>
+        </div>
+        <div class="controls passes" id="passBtns"></div>
+      </div>
       <div class="cards" id="cards"></div>
       <div class="force"><canvas id="cForce"></canvas></div>
     </footer>

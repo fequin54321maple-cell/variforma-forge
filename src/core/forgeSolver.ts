@@ -2,9 +2,16 @@
 // - Nodos materiales fijos en la pared; cada nodo guarda su volumen de revolución.
 // - El rodillo (círculo de nariz con offsets F2) limita el radio exterior => reduce espesor.
 // - El volumen desplazado estira axialmente el material aguas abajo (conservación de volumen).
-import type { P2 } from "./geom";
+import { densify, type P2 } from "./geom";
 import { rAt } from "./profiles";
-import { type NcProgramSim, type ToolTable, buildPasses, defaultTool } from "./ncsim";
+import { type NcProgramSim, type ToolTable, type NcPass, buildPasses, setupOf } from "./ncsim";
+import { buildCoating, collectEvents, globalTime, headFrameAt, spraySpans, syncTimeline, type Coating, type HeadFrame, type ProgEvent, type SpraySpan, type SyncInfo } from "./timeline";
+
+export const HEAD2_PASS = 1000;
+export function passName(id: number, dual: boolean): string {
+  if (!dual) return "P" + id;
+  return id >= HEAD2_PASS ? "C2·P" + (id - HEAD2_PASS) : "C1·P" + id;
+}
 
 export interface AlloyPreset {
   id: string;
@@ -48,7 +55,7 @@ export const DEFAULT_SOLVER: Omit<SolverOptions, "alloy" | "tools"> = {
   frames: 200, nodes: 180, stretchDownstream: true,
 };
 
-export type AlertKind = "collision" | "tear" | "wrinkle";
+export type AlertKind = "collision" | "tear" | "wrinkle" | "contact";
 export interface Alert { kind: AlertKind; pass: number; z: number; text: string }
 
 export interface Snapshot {
@@ -77,9 +84,12 @@ export interface Snapshot {
   fa: number;            // kN axial
   force: number;         // kN resultante
   block: string | null;
+  time: number;          // segundos de programa
+  heads: HeadFrame[];    // estado de cada cabeza
 }
 
-export interface PassInfo { id: number; tool: string; startFrame: number; endFrame: number; dir: 1 | -1; enabled: boolean }
+export interface PassInfo { id: number; tool: string; startFrame: number; endFrame: number; dir: 1 | -1; enabled: boolean; head?: 0 | 1 }
+export interface HeadPath { head: 0 | 1; pts: P2[]; spray: boolean }
 
 export interface ForgeResult {
   snapshots: Snapshot[];
@@ -96,6 +106,12 @@ export interface ForgeResult {
   notes: string[];
   tailstock: TailstockState;
   dxfContour?: { outer: P2[]; inner?: P2[]; incompatible: boolean };
+  dual: boolean;
+  sync: SyncInfo;
+  events: ProgEvent[];
+  sprays: SpraySpan[];
+  coating: Coating | null;
+  paths: HeadPath[];
 }
 
 interface Station { s: number; z: number; r: number; tz: number; tr: number; nz: number; nr: number }
@@ -176,6 +192,11 @@ export interface SolverInput {
   preformOuter: P2[];      // cara exterior inicial
   preformInner?: P2[];     // cara interior inicial (si viene de STP/DXF); por defecto = mandril
   nc: NcProgramSim;
+  /** Segundo programa (Cabeza 2) en modo 2 cabezas. */
+  nc2?: NcProgramSim | null;
+  enabledPasses2?: Set<number> | null;
+  /** Usar la línea de tiempo sincronizada de dos cabezas. */
+  dual?: boolean;
   /** Preforma real (.STP/.DXF): espesor inicial = cara exterior − mandril, solo sobre el mandril. */
   realPreform?: boolean;
   /** Preforma DXF: conservar y mostrar sus dos paredes originales. */
@@ -381,35 +402,96 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
   const thickness0 = t0.reduce((a, b) => a + b, 0) / N;
 
   // trayectoria de corte
-  const passesAll = buildPasses(inp.nc, opt.tools, 0.25);
+  const dual = !!inp.dual;
+  const nc2 = dual ? inp.nc2 || null : null;
+  const sync = syncTimeline(inp.nc, nc2);
+  const headSims: NcProgramSim[] = nc2 ? [inp.nc, nc2] : [inp.nc];
+  const enabledOf = (h: number) => (h === 0 ? opt.enabledPasses : inp.enabledPasses2 || null);
+  const isEnabled = (id: number) => {
+    const h = id >= HEAD2_PASS ? 1 : 0;
+    const en = enabledOf(h);
+    return !en || en.has(h ? id - HEAD2_PASS : id);
+  };
+  const passesAll: NcPass[] = buildPasses(inp.nc, opt.tools, 0.25);
+  if (nc2) for (const p of buildPasses(nc2, opt.tools, 0.25)) passesAll.push({ ...p, id: p.id + HEAD2_PASS });
   const feedOf = new Map<number, { f: number; s: number }>();
   for (const m of inp.nc.moves) if (!m.rapid && !feedOf.has(m.pass)) feedOf.set(m.pass, { f: m.f || 450, s: m.s || 200 });
+  if (nc2) for (const m of nc2.moves) if (!m.rapid && !feedOf.has(m.pass + HEAD2_PASS)) feedOf.set(m.pass + HEAD2_PASS, { f: m.f || 450, s: m.s || 200 });
 
-  interface Sample { z: number; r: number; pass: number; tool: string; R: number; rapid: boolean; block: string | null; f: number; rpm: number }
+  interface Sample { z: number; r: number; pass: number; tool: string; R: number; rapid: boolean; block: string | null; f: number; rpm: number; t: number; head: 0 | 1; spray?: boolean }
   const samples: Sample[] = [];
   const passDir = new Map<number, 1 | -1>();
+  const sprays: SpraySpan[] = headSims.flatMap((s, h) => spraySpans(s, sync, h as 0 | 1));
+  const paths: HeadPath[] = [];
+  let sprayIdx = 0;
+  // En 1 cabeza, insertar fotogramas para los tramos de diecoat que ocurren fuera de las pasadas.
+  const insertSprays = (until: number) => {
+    while (sprayIdx < sprays.length && sprays[sprayIdx].t0 <= until + 1e-9) {
+      const sp = sprays[sprayIdx++];
+      const dur = Math.max(0, sp.t1 - sp.t0);
+      const nF = Math.max(10, Math.min(40, Math.round(dur * 4)));
+      for (let i = 0; i < nF; i++) {
+        const tt = sp.t0 + (dur * (i + 0.5)) / nF;
+        const hf = headFrameAt(inp.nc, sync, 0, tt, opt.tools, opt.enabledPasses);
+        if (!hf.roller) continue;
+        samples.push({ z: hf.roller.z, r: hf.roller.r, pass: 0, tool: hf.tool, R: hf.nose, rapid: true, block: null, f: hf.f || 450, rpm: hf.s || 200, t: tt, head: 0, spray: true });
+      }
+      const hf = headFrameAt(inp.nc, sync, 0, sp.t1, opt.tools, opt.enabledPasses);
+      if (hf.roller && !hf.diecoat) samples.push({ z: hf.roller.z, r: hf.roller.r, pass: 0, tool: hf.tool, R: hf.nose, rapid: true, block: null, f: hf.f || 450, rpm: hf.s || 200, t: sp.t1, head: 0, spray: true });
+    }
+  };
   for (const p of passesAll) {
-    const enabled = !opt.enabledPasses || opt.enabledPasses.has(p.id);
+    const head: 0 | 1 = p.id >= HEAD2_PASS ? 1 : 0;
+    const enabled = isEnabled(p.id);
     const fs = feedOf.get(p.id) || { f: 450, s: 200 };
-    const R = (opt.tools[p.tool] || defaultTool(p.tool)).nose;
+    const R = setupOf(opt.tools, p.tool).nose;
     const cs = p.centers;
     if (cs.length < 2) continue;
     const dir: 1 | -1 = cs[cs.length - 1].z >= cs[0].z ? 1 : -1;
     passDir.set(p.id, dir);
     if (!enabled) continue;
-    // acercamiento rápido (visual)
-    samples.push({ z: cs[0].z, r: cs[0].r + 25, pass: p.id, tool: p.tool, R, rapid: true, block: null, f: fs.f, rpm: fs.s });
-    samples.push({ z: cs[0].z, r: cs[0].r, pass: p.id, tool: p.tool, R, rapid: true, block: null, f: fs.f, rpm: fs.s });
-    const blk = p.moves[0]?.n ?? null;
-    for (const c of cs) samples.push({ z: c.z, r: c.r, pass: p.id, tool: p.tool, R, rapid: false, block: blk, f: fs.f, rpm: fs.s });
-    const e = cs[cs.length - 1];
-    samples.push({ z: e.z, r: e.r + 25, pass: p.id, tool: p.tool, R, rapid: true, block: null, f: fs.f, rpm: fs.s });
+    paths.push({ head, pts: p.moves.flatMap((m) => m.pts), spray: false });
+    const tStart = globalTime(sync, head, p.moves[0].t0 ?? 0);
+    if (!dual) {
+      insertSprays(tStart);
+      // acercamiento rápido (visual)
+      samples.push({ z: cs[0].z, r: cs[0].r + 25, pass: p.id, tool: p.tool, R, rapid: true, block: null, f: fs.f, rpm: fs.s, t: tStart, head });
+      samples.push({ z: cs[0].z, r: cs[0].r, pass: p.id, tool: p.tool, R, rapid: true, block: null, f: fs.f, rpm: fs.s, t: tStart, head });
+    }
+    let tEnd = tStart;
+    for (const m of p.moves) {
+      const ms = setupOf(opt.tools, m.tool);
+      const d = densify(m.pts, 0.25);
+      const g0 = globalTime(sync, head, m.t0 ?? 0);
+      const dt = Math.max(0, (m.t1 ?? 0) - (m.t0 ?? 0));
+      for (let i = 0; i < d.length; i++) {
+        const u = d.length > 1 ? i / (d.length - 1) : 0;
+        // Evitar caer justo en el bloque siguiente.
+        const tt = g0 + dt * Math.min(u, 0.999);
+        samples.push({ z: d[i].z, r: d[i].r, pass: p.id, tool: m.tool, R: ms.nose, rapid: false, block: m.n ?? null, f: fs.f, rpm: fs.s, t: tt, head });
+      }
+      tEnd = g0 + dt * 0.999;
+    }
+    if (!dual) {
+      const e = cs[cs.length - 1];
+      samples.push({ z: e.z, r: e.r + 25, pass: p.id, tool: p.tool, R, rapid: true, block: null, f: fs.f, rpm: fs.s, t: tEnd, head });
+    }
   }
+  if (!dual) insertSprays(Infinity);
+  else samples.sort((a, b) => a.t - b.t);
+  headSims.forEach((s, h) => {
+    for (const b of s.track || []) {
+      if (!b.diecoat || b.pts.length < 2) continue;
+      const ts = setupOf(opt.tools, b.tool);
+      paths.push({ head: h as 0 | 1, pts: b.pts.map((q) => ({ z: q.z + ts.f2z, r: q.r + ts.f2x / 2 })), spray: true });
+    }
+  });
+  const pname = (id: number) => passName(id, dual);
 
   // ---- Contrapunto / lado fijo ----
   const tsIn: TailstockInput = inp.tailstock || { active: false, z: null, diameter: null, thickness: 40, fixedSide: "auto" };
   let negDir = 0, posDir = 0;
-  for (const p of passesAll) { if (opt.enabledPasses && !opt.enabledPasses.has(p.id)) continue; if ((passDir.get(p.id) || 1) < 0) negDir++; else posDir++; }
+  for (const p of passesAll) { if (!isEnabled(p.id)) continue; if ((passDir.get(p.id) || 1) < 0) negDir++; else posDir++; }
   let fixedSide: "front" | "back";
   if (tsIn.fixedSide === "front" || tsIn.fixedSide === "back") fixedSide = tsIn.fixedSide;
   else fixedSide = negDir > posDir ? "front" : "back";
@@ -434,6 +516,9 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
   let curNose = 12;
   let lastRoller: P2 | null = null;
   let fr = 0, fa = 0;
+  const hForce = [0, 0];
+  const hPass = [0, 0];
+  const touched = new Set<number>();
 
   const snapshot = (frame: number, progress: number, smp: Sample | null, active: boolean): Snapshot => {
     const z = new Float32Array(N), rm = new Float32Array(N), tt = new Float32Array(N), tt0 = new Float32Array(N);
@@ -457,6 +542,8 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
       roller: smp ? { z: smp.z, r: smp.r } : lastRoller, rollerActive: active,
       z, rm, t: tt, t0: tt0, red, redPass: rp, eps: ee, sig: sg, risk: risk.slice(),
       length, tMin, redMax, sigMax, fr, fa, force: Math.hypot(fr, fa), block: smp?.block ?? null,
+      time: smp?.t ?? 0,
+      heads: [],
     };
   };
 
@@ -465,16 +552,49 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
   const total = samples.length;
   const framesTarget = Math.max(30, Math.min(400, opt.frames));
   const every = Math.max(1, Math.floor(total / framesTarget));
-  const passFrames: PassInfo[] = passesAll.map((p) => ({ id: p.id, tool: p.tool, startFrame: -1, endFrame: -1, dir: passDir.get(p.id) || 1, enabled: !opt.enabledPasses || opt.enabledPasses.has(p.id) }));
+  const passFrames: PassInfo[] = passesAll.map((p) => ({ id: p.id, tool: p.tool, startFrame: -1, endFrame: -1, dir: passDir.get(p.id) || 1, enabled: isEnabled(p.id), head: (p.id >= HEAD2_PASS ? 1 : 0) as 0 | 1 }));
+
+  const events: ProgEvent[] = headSims.flatMap((s, h) => collectEvents(s, sync, h as 0 | 1, opt.tools, enabledOf(h))).sort((a, b) => a.t - b.t);
+  // Tiempos de los fotogramas en modo 2 cabezas.
+  const dualTimes: number[] = [];
+  if (dual) {
+    const T = Math.max(sync.total, 1e-3);
+    const nT = Math.max(60, Math.min(320, Math.round(opt.frames * 1.3)));
+    for (let i = 1; i <= nT; i++) dualTimes.push((T * i) / nT);
+    for (const sp of sprays) {
+      const d = sp.t1 - sp.t0;
+      if (d > 0) for (let i = 0; i < 12; i++) dualTimes.push(sp.t0 + (d * (i + 0.5)) / 12);
+    }
+    for (const e of events) if (e.t > 0 && e.t < T) dualTimes.push(e.kind === "passEnd" ? Math.max(0, e.t - 1e-4) : e.t);
+    dualTimes.sort((a, b) => a - b);
+    const uniq: number[] = [];
+    for (const t of dualTimes) if (!uniq.length || t - uniq[uniq.length - 1] > 1e-6) uniq.push(t);
+    dualTimes.splice(0, dualTimes.length, ...uniq);
+  }
+  let dualIdx = 0;
+  const emitDual = (limit: number) => {
+    while (dualIdx < dualTimes.length && dualTimes[dualIdx] < limit) {
+      const tt = dualTimes[dualIdx++];
+      const sn = snapshot(snapshots.length, tt / Math.max(sync.total, 1e-3), null, false);
+      sn.time = tt;
+      snapshots.push(sn);
+      hForce[0] *= 0.5; hForce[1] *= 0.5;
+    }
+  };
 
   const anchorBack = true; // la base (extremo trasero) queda sujeta; el material fluye hacia el frente
   void anchorBack;
 
+  const lastIdx = new Map<number, number>();
+  samples.forEach((s, i) => lastIdx.set(s.pass, i));
+  const hasNextOfPass = (k: number) => lastIdx.get(samples[k].pass)! > k;
   for (let k = 0; k < total; k++) {
     const smp = samples[k];
+    if (dual) emitDual(smp.t);
     lastRoller = { z: smp.z, r: smp.r };
-    if (smp.pass !== curPass) {
+    if (smp.pass && smp.pass !== hPass[smp.head]) {
       // nueva pasada: guardar espesor al inicio de pasada
+      hPass[smp.head] = smp.pass;
       curPass = smp.pass;
       for (let i = 0; i < N; i++) tPass[i] = t[i];
       risk.fill(0);
@@ -500,6 +620,7 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
           continue;
         }
         minGap = Math.min(minGap, lim);
+        if (lim <= t[i] + 0.5) touched.add(smp.pass);
         if (lim < t[i] - 1e-4) {
           const tNew = Math.max(0.05, lim);
           const depth = t[i] - tNew;
@@ -510,11 +631,11 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
           contactLen += 1;
           sigSum += flowStress(opt.alloy, eps[i], opt.tempC);
           nContact++;
-          if (tNew <= opt.minThickness) { risk[i] = 3; addAlert({ kind: "collision", pass: smp.pass, z: st.z, text: "Colisión rodillo–mandril en P" + smp.pass + " (Z " + st.z.toFixed(1) + ", espesor " + tNew.toFixed(2) + " mm)" }); }
+          if (tNew <= opt.minThickness) { risk[i] = 3; addAlert({ kind: "collision", pass: smp.pass, z: st.z, text: "Colisión rodillo–mandril en " + pname(smp.pass) + " (Z " + st.z.toFixed(1) + ", espesor " + tNew.toFixed(2) + " mm)" }); }
         }
       }
       if (minGap <= opt.minThickness && minGap < Infinity && minGap <= 0.5) {
-        addAlert({ kind: "collision", pass: smp.pass, z: c.z, text: "Rodillo muy cerca del mandril en P" + smp.pass + " (holgura " + minGap.toFixed(2) + " mm)" });
+        addAlert({ kind: "collision", pass: smp.pass, z: c.z, text: "Rodillo muy cerca del mandril en " + pname(smp.pass) + " (holgura " + minGap.toFixed(2) + " mm)" });
       }
       // 2) estiramiento por conservación de volumen
       if (reduced.length) {
@@ -568,9 +689,16 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
         const feedRev = smp.f / Math.max(20, smp.rpm); // mm/rev
         const lc = Math.sqrt(Math.max(0.01, 2 * smp.R * depthMax)); // longitud de contacto meridiana
         const width = Math.max(0.3, feedRev * 1.6 + 0.8);
-        const area = lc * width * opt.heads; // mm²
+        const area = lc * width * (dual ? 1 : opt.heads); // mm²
         const F = (sig * area * 1.15) / 1000; // kN
-        fr = F * 0.86; fa = F * 0.5;
+        if (dual) hForce[smp.head] = F;
+        const FT = dual ? hForce[0] + hForce[1] : F;
+        fr = FT * 0.86; fa = FT * 0.5;
+      } else if (dual) {
+        hForce[smp.head] *= 0.8;
+        if (hForce[smp.head] < 0.05) hForce[smp.head] = 0;
+        const FT = hForce[0] + hForce[1];
+        fr = FT * 0.86; fa = FT * 0.5;
       } else {
         fr *= 0.8; fa *= 0.8;
         if (fr < 0.05) { fr = 0; fa = 0; }
@@ -581,7 +709,7 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
         const rc = ((t0[i] - t[i]) / t0[i]) * 100;
         if (risk[i] !== 3 && (rp > opt.maxPassReduction || rc > opt.maxTotalReduction)) {
           risk[i] = 2;
-          addAlert({ kind: "tear", pass: smp.pass, z: curve.at(sN[i]).z, text: "Sobre-reducción / riesgo de desgarre en P" + smp.pass + " (Z " + curve.at(sN[i]).z.toFixed(1) + ": pasada " + rp.toFixed(0) + " %, acumulada " + rc.toFixed(0) + " %)" });
+          addAlert({ kind: "tear", pass: smp.pass, z: curve.at(sN[i]).z, text: "Sobre-reducción / riesgo de desgarre en " + pname(smp.pass) + " (Z " + curve.at(sN[i]).z.toFixed(1) + ": pasada " + rp.toFixed(0) + " %, acumulada " + rc.toFixed(0) + " %)" });
         }
       }
     } else {
@@ -591,7 +719,20 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
     const pf = passFrames.find((p) => p.id === smp.pass);
     if (pf) { if (pf.startFrame < 0) pf.startFrame = snapshots.length; pf.endFrame = snapshots.length; }
 
-    const isPassEnd = k === total - 1 || samples[k + 1].pass !== smp.pass;
+    const isPassEnd = dual ? k === total - 1 || !hasNextOfPass(k) : k === total - 1 || samples[k + 1].pass !== smp.pass;
+    if (dual) {
+      if (isPassEnd) {
+        for (let i = 1; i < N - 1; i++) {
+          const jump = Math.abs(t[i + 1] - t[i - 1]) / Math.max(0.5, t[i]);
+          const formed = t[i - 1] < 0.92 * t0[i - 1] && t[i + 1] < 0.92 * t0[i + 1];
+          if (jump > 0.6 && formed && risk[i] === 0 && t[i] < t0[i] - 0.05) {
+            risk[i] = 1;
+            addAlert({ kind: "wrinkle", pass: smp.pass, z: curve.at(sN[i]).z, text: "Cambio brusco de espesor / riesgo de arruga en " + pname(smp.pass) + " (Z " + curve.at(sN[i]).z.toFixed(1) + ")" });
+          }
+        }
+      }
+      continue;
+    }
     if (k % every === 0 || isPassEnd || smp.rapid) {
       if (isPassEnd) {
         // arrugas: salto brusco de espesor entre nodos vecinos ya formados
@@ -601,7 +742,7 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
           const formed = t[i - 1] < 0.92 * t0[i - 1] && t[i + 1] < 0.92 * t0[i + 1];
           if (jump > 0.6 && formed && risk[i] === 0 && t[i] < t0[i] - 0.05) {
             risk[i] = 1;
-            addAlert({ kind: "wrinkle", pass: smp.pass, z: curve.at(sN[i]).z, text: "Cambio brusco de espesor / riesgo de arruga en P" + smp.pass + " (Z " + curve.at(sN[i]).z.toFixed(1) + ")" });
+            addAlert({ kind: "wrinkle", pass: smp.pass, z: curve.at(sN[i]).z, text: "Cambio brusco de espesor / riesgo de arruga en " + pname(smp.pass) + " (Z " + curve.at(sN[i]).z.toFixed(1) + ")" });
           }
         }
       }
@@ -609,7 +750,69 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
       if (pf) pf.endFrame = snapshots.length - 1;
     }
   }
-  if (!samples.length) notes.push("El programa NC no tiene movimientos de corte (G01/G02/G03) en las pasadas activas.");
+  if (dual) emitDual(Infinity);
+  if (!samples.some((s) => !s.rapid)) notes.push("El programa NC no tiene movimientos de corte (G01/G02/G03) en las pasadas activas.");
+
+  // Estado de cada cabeza en cada fotograma.
+  for (const sn of snapshots) {
+    sn.heads = headSims.map((s, h) => headFrameAt(s, sync, h as 0 | 1, sn.time, opt.tools, enabledOf(h)));
+    if (dual) {
+      const h0 = sn.heads[0];
+      const act = sn.heads.filter((q) => q.active);
+      const lead = act[0] || h0;
+      sn.tool = lead.tool; sn.nose = lead.nose; sn.roller = h0.roller;
+      sn.rollerActive = act.length > 0;
+      sn.pass = act.length ? (act[0].head ? HEAD2_PASS : 0) + act[0].pass : 0;
+      sn.passLabel = act.length ? act.map((q) => "C" + (q.head + 1) + "·P" + q.pass).join(" + ") : sn.heads.some((q) => q.diecoat) ? "Diecoat" : sn.frame === 0 ? "Inicio" : "Traslado";
+      if (!act.length) { sn.fr = 0; sn.fa = 0; sn.force = 0; }
+      for (const q of act) q.force = sn.force / act.length;
+      sn.block = lead.text || null;
+    } else {
+      const h0 = sn.heads[0];
+      if (sn.roller) {
+        h0.roller = sn.roller; h0.tool = sn.tool; h0.nose = sn.nose;
+        h0.dia = setupOf(opt.tools, sn.tool).dia ?? 280;
+        h0.active = sn.rollerActive; h0.force = sn.force;
+        if (h0.diecoat) sn.passLabel = "Diecoat";
+        else if (!sn.rollerActive && h0.pass === 0) sn.passLabel = "Traslado";
+      } else {
+        // Fotograma inicial: conservar la vista sin rodillo.
+        h0.roller = null; h0.active = false; h0.diecoat = false;
+      }
+    }
+  }
+  if (dual) {
+    for (const p of passFrames) {
+      const h = p.head || 0;
+      const src = passesAll.find((q) => q.id === p.id)!;
+      const a = globalTime(sync, h, src.moves[0].t0 ?? 0);
+      const lm = src.moves[src.moves.length - 1];
+      const b = globalTime(sync, h, lm.t0 ?? 0) + ((lm.t1 ?? 0) - (lm.t0 ?? 0));
+      p.startFrame = frameAtOrAfter(snapshots, a);
+      p.endFrame = frameAtOrAfter(snapshots, b);
+    }
+  }
+  for (const e of events) {
+    if (e.kind === "passEnd") {
+      let f = frameAtOrAfter(snapshots, e.t - 2e-4);
+      if (!dual) {
+        const pf = passFrames.find((p) => "Fin P" + p.id === e.label);
+        if (pf && pf.endFrame >= 0) f = pf.endFrame;
+      }
+      e.frame = f;
+    } else if (e.kind === "passStart" && !dual) {
+      const pf = passFrames.find((p) => "Inicio P" + p.id === e.label);
+      e.frame = pf && pf.startFrame >= 0 ? pf.startFrame : frameAtOrAfter(snapshots, e.t);
+    } else e.frame = frameAtOrAfter(snapshots, e.t, !dual);
+  }
+  for (const p of passFrames) {
+    if (p.enabled && !touched.has(p.id) && lastIdx.has(p.id)) {
+      addAlert({ kind: "contact", pass: p.id, z: 0, text: "El rodillo no toca la pieza en " + pname(p.id) + ". Revisa la alineación o la herramienta." });
+    }
+  }
+  let zc0 = zMandrelMin, zc1 = zMandrelMax;
+  for (const sn of snapshots) { zc0 = Math.min(zc0, sn.z[0]); zc1 = Math.max(zc1, sn.z[N - 1]); }
+  const coating = buildCoating(headSims, sync, opt.tools, Math.floor(zc0), Math.ceil(zc1));
   // fijar fin de pasada
   for (const p of passFrames) if (p.startFrame < 0) { p.startFrame = snapshots.length - 1; p.endFrame = snapshots.length - 1; }
   const last = snapshots[snapshots.length - 1];
@@ -627,7 +830,13 @@ function solveForgeBase(inp: SolverInput, opt: SolverOptions): ForgeResult {
   return {
     snapshots, passes: passFrames, alerts, mandrel: inp.mandrel, preformOuter0: outer0, preformInner0,
     length0, thickness0, calcMs: performance.now() - tStart, nodeCount: N, maxForce, notes, tailstock,
+    dual, sync, events, sprays, coating, paths,
   };
+}
+
+export function frameAtOrAfter(snaps: Snapshot[], t: number, skipZero = false): number {
+  for (let i = skipZero ? 1 : 0; i < snaps.length; i++) if (snaps[i].time >= t - 1e-7) return i;
+  return snaps.length - 1;
 }
 
 /** Puntos de la cara exterior del rin en un snapshot. */

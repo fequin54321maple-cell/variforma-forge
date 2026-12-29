@@ -133,3 +133,70 @@ body.light .btn.remove { background: #fee2e2; color: #991b1b; border-color: #dc2
 .auto-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
 .auto-actions .btn { min-width: 0; text-align: center; padding: 5px 4px; }
 #stRadialP:empty { display: none; }
+
+.demo2 { margin-top: 6px; }
+.hdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; flex: none; }
+.hdot.h1 { background: #22d3ee; } .hdot.h2 { background: #f472b6; }
+body.light .hdot.h1 { background: #0891b2; } body.light .hdot.h2 { background: #db2777; }
+.head-title { display: flex; align-items: center; font-weight: 600; font-size: 12px; margin-bottom: 4px; }
+#secNc.dual .head-box { border: 1px solid var(--line); border-left: 3px solid #22d3ee; border-radius: 8px; padding: 6px; margin-bottom: 6px; }
+#secNc.dual .head-box.h2box { border-left-color: #f472b6; }
+.mini-file { padding: 5px 4px; font-size: 12px; }
+table.tools { table-layout: fixed; }
+table.tools th:first-child { width: 46px; }
+table.tools th:last-child { width: 22px; }
+table.tools td { padding: 1px; }
+table.tools input { padding: 3px 2px; font-size: 11px; -moz-appearance: textfield; appearance: textfield; }
+table.tools input::-webkit-inner-spin-button, table.tools input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+table.tools td:first-child { font-size: 11px; font-weight: 600; }
+table.tools tr.used td:first-child { color: var(--accent); }
+.tool-del { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px; }
+.tool-add { display: flex; gap: 4px; margin-top: 6px; }
+.tool-add input { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+.status.warn { color: var(--warn); }
+#stTools:empty { display: none; }
+.events { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.ev { display: flex; gap: 6px; align-items: center; text-align: left; width: 100%; background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--muted); border-radius: 5px; padding: 4px 6px; font-size: 11.5px; cursor: pointer; }
+.ev .t { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+.ev .l { min-width: 0; overflow-wrap: anywhere; }
+.ev.tool { border-left-color: #a78bfa; }
+.ev.diecoatOn, .ev.diecoatOff { border-left-color: #facc15; }
+.ev.wait { border-left-color: #f59e0b; }
+.ev.cur { background: rgba(37,99,235,.25); border-color: var(--accent2); }
+.alerts li.contact { border-color: #38bdf8; }
+.slider-wrap { position: relative; flex: 1; min-width: 60px; display: flex; align-items: center; }
+.slider-wrap #slider { width: 100%; margin: 0; }
+.marks { position: absolute; left: 8px; right: 8px; bottom: -5px; height: 5px; pointer-events: none; }
+.marks i { position: absolute; top: 0; height: 5px; min-width: 2px; border-radius: 1px; }
+.marks i.tool { background: #a78bfa; width: 3px; top: -2px; height: 7px; }
+.marks i.spray { background: #facc15; }
+.btn.mini.h1p { border-color: #22d3ee; } .btn.mini.h2p { border-color: #f472b6; }
+#player { grid-template-areas: "ctl passes force" "live live force" "cards cards force"; }
+.force { height: 100%; min-height: 96px; position: relative; }
+#cForce { position: absolute; inset: 0; }
+.pass-row { grid-area: passes; display: flex; gap: 6px; align-items: center; min-width: 0; }
+.pass-row .passes { flex: 1; }
+.live { grid-area: live; display: flex; gap: 6px; align-items: stretch; min-width: 0; }
+.ev-nav { display: flex; gap: 3px; align-items: center; flex: none; }
+.live-heads { display: flex; gap: 6px; flex: 1; min-width: 0; }
+.lh { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--muted); border-radius: 6px; padding: 2px 6px; font-size: 11px; line-height: 1.3; }
+.lh.h1 { border-left-color: #22d3ee; } .lh.h2 { border-left-color: #f472b6; }
+.lh .r1, .lh .r2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.lh .r2 { color: var(--muted); }
+.lh .tool { font-weight: 700; }
+.dc { display: inline-block; padding: 0 5px; border-radius: 4px; font-weight: 700; font-size: 10px; background: var(--line); color: var(--muted); }
+.dc.on { background: #facc15; color: #1c1917; }
+.wt { color: var(--warn); font-weight: 600; }
+@media (max-width: 900px) {
+  #player { grid-template-areas: "ctl" "live" "passes" "cards" "force"; }
+  .force { height: 40px; min-height: 0; }
+  .live-heads { flex-direction: column; gap: 2px; }
+  .pass-row { gap: 4px; }
+  .ev-nav .btn { padding: 3px 5px; }
+  .lh { font-size: 10.5px; padding: 1px 5px; }
+  .passes { flex-wrap: nowrap; overflow-x: auto; }
+  .passes .btn { flex: none; }
+  #frameLbl { font-size: 10.5px; max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .controls:first-child { gap: 4px; }
+  .controls:first-child .btn { padding: 5px 6px; }
+}
