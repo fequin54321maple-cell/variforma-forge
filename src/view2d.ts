@@ -27,6 +27,20 @@ export class View2D {
   hover: { x: number; y: number } | null = null;
   state: View2DState | null = null;
   private env: Envelope = { z0: 0, z1: 1, r1: 1 };
+  private tf: { zc: number; rc: number; cx: number; cy: number; sc: number } | null = null;
+  /** Punto del mundo (z, r) bajo un punto de pantalla (clientX/clientY). */
+  worldAt(clientX: number, clientY: number): { z: number; r: number } | null {
+    const t = this.tf; if (!t) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const x = clientX - rect.left, y = clientY - rect.top;
+    return { z: t.zc + (x - t.cx) / t.sc, r: t.rc - (y - t.cy) / t.sc };
+  }
+  /** Punto de pantalla (clientX/clientY) de un punto del mundo. */
+  screenOf(z: number, r: number): { x: number; y: number } | null {
+    const t = this.tf; if (!t) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: rect.left + t.cx + (z - t.zc) * t.sc, y: rect.top + t.cy - (r - t.rc) * t.sc };
+  }
   drawnHeads: { head: number; tool: string; nose: number; dia: number; diecoat: boolean; z: number; r: number }[] = [];
   private pointers = new Map<number, { x: number; y: number }>();
   private pinchDist = 0;
@@ -157,6 +171,7 @@ export class View2D {
     const X = (z: number) => cx + (z - zc) * sc;
     const Y = (r: number) => cy - (r - rc) * sc;
     const toWorld = (x: number, y: number) => ({ z: zc + (x - cx) / sc, r: rc - (y - cy) / sc });
+    this.tf = { zc, rc, cx, cy, sc };
 
     // rejilla
     ctx.lineWidth = 1;

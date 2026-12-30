@@ -41,6 +41,27 @@
             <button class="btn seg-btn" data-heads="2">2 cabezas</button>
           </div>
         </section>
+        <section id="secAcomodo" class="acomodo">
+          <h3>Acomodo rápido (Mandril y Preforma)</h3>
+          <div class="acomodo-alert" id="acAlert" hidden><span id="acAlertTxt"></span><button class="btn mini primary" type="button" id="btnAcFix">✨ Corregir y acomodar</button></div>
+          <button class="btn primary wide" type="button" id="btnAcAuto">✨ Acomodar automático</button>
+          <div class="ac-row">
+            <button class="btn mini" type="button" id="btnAcDrag" aria-pressed="false">✋ Mover con el dedo</button>
+            <button class="btn mini" type="button" id="btnAcTwo" aria-pressed="false">📍 Tocar pieza → trayectoria</button>
+          </div>
+          <div class="ac-row">
+            <label class="chk"><input id="acLink" type="checkbox" checked /> 🔗 Mover mandril y preforma juntos</label>
+          </div>
+          <div class="ac-row">
+            <label>Mover <select id="acTarget"><option value="both">Mandril + preforma</option><option value="mandrel">Solo mandril</option><option value="preform">Solo preforma</option></select></label>
+          </div>
+          <div class="status" id="stAcomodo">Coloca el mandril bajo la trayectoria (descontando el radio de nariz de cada herramienta) y asienta la preforma sobre el mandril. No cambia el programa NC.</div>
+          <details class="ac-guide"><summary>❓ ¿Dónde va Z0 / X0?</summary><ul>
+            <li><b>X0 (eje):</b> es el centro del mandril (Ø=0). En Forge un DXF dibujado debajo del eje se sube solo (se toma su distancia al eje). Si la pieza sale a media altura o al doble, revisa <b>DXF Y</b> (Ø o Radio).</li>
+            <li><b>Z0:</b> es el cero axial del programa. En Forge +Z va a la derecha. Si la pieza quedó al revés, marca <b>↔ Voltear Z</b>.</li>
+            <li><b>Sin adivinar números:</b> toca <b>✨ Acomodar automático</b>, o usa <b>✋ Mover con el dedo</b> y <b>📍 Tocar pieza → trayectoria</b> sobre la vista 2D.</li>
+          </ul></details>
+        </section>
         <section>
           <h3>Mandril</h3>
           <div class="file-row"><label class="file-btn">📂 Cargar mandril (.STP / .STEP / .DXF)<input id="fileMandrel" type="file" /></label><button id="btnRemoveMandrel" class="btn remove" type="button" disabled title="Quitar el archivo de mandril y volver al paramétrico">🗑 Quitar</button></div>

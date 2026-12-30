@@ -192,7 +192,12 @@ export function profileFromDxf(text: string, role: ProfileRole, a: AlignOpts, na
         }
       }
     }
-    env = trimMandrelToBarrel(env);
+    if (a.flipZ) {
+      // Con Z volteada, recortar el barril en la orientación final (el recorte depende del sentido).
+      env = env.map((q) => ({ z: -q.z, r: q.r })).sort((x, y) => x.z - y.z);
+      env = trimMandrelToBarrel(env);
+      env = env.map((q) => ({ z: -q.z, r: q.r })).sort((x, y) => x.z - y.z);
+    } else env = trimMandrelToBarrel(env);
     // El recorte histórico del mandril puede introducir un salto; conservar orden estricto.
     env = env.filter((p, i) => i === 0 || p.z > env[i - 1].z);
     return { work: { pts: applyAlign(env, a), source: name, warnings } };

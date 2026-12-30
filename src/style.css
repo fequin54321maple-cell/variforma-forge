@@ -200,3 +200,22 @@ table.tools tr.used td:first-child { color: var(--accent); }
   .controls:first-child { gap: 4px; }
   .controls:first-child .btn { padding: 5px 6px; }
 }
+
+/* Acomodo fácil de mandril y preforma */
+.acomodo { border-left: 3px solid #38bdf8; }
+.acomodo .ac-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.acomodo .ac-row .btn { flex: 1 1 auto; }
+.acomodo-alert { margin: 4px 0 8px; padding: 7px 9px; border-radius: 8px; background: rgba(245,158,11,.16); border: 1px solid rgba(245,158,11,.55); color: #fde68a; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+.acomodo-alert[hidden] { display: none; }
+.ac-guide { margin-top: 8px; font-size: 12px; line-height: 1.4; }
+.ac-guide summary { cursor: pointer; font-weight: 600; }
+.ac-guide ul { margin: 6px 0 2px; padding-left: 16px; }
+.ac-hud { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 9; display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 10px;
+  background: rgba(15,23,42,.95); border: 1.5px solid #38bdf8; color: #f1f5f9; font-size: 12px; max-width: 460px; margin: 0 auto; }
+.ac-hud[hidden] { display: none; }
+.ac-hud .ac-hud-title { font-weight: 700; color: #7dd3fc; }
+.ac-hud .ac-hud-btns { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.ac-hud .btn.done { background: #10b981; color: #052e16; font-weight: 700; }
+#pane2d { position: relative; }
+canvas.ac-drag { cursor: grab !important; }
+canvas.ac-tap { cursor: crosshair !important; }

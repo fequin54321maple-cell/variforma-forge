@@ -2,9 +2,11 @@
 import "./style.css";
 import type { P2 } from "./core/geom";
 import { simulateNc, type ToolTable, type NcProgramSim } from "./core/ncsim";
-import { DEFAULT_TOOLS, FALLBACK_TOOL, cloneTools, findTool, loadTools, normalizeTool, saveTools, toolLabel } from "./core/tools";
+import { DEFAULT_TOOLS, FALLBACK_TOOL, cloneTools, findTool, loadTools, normalizeTool, saveTools, toolLabel, resolveTool } from "./core/tools";
 import { HEAD_NAMES, fmtTime, headColor, splitHeads } from "./core/timeline";
 import { saveFile } from "./core/saveFile";
+import { parseDxf } from "./core/dxf";
+import { buildContactEnv, contactPoint, detectOrientation, fitMandrelToContact, seatPreformOnMandrel, type ContactSample, type RawInfo } from "./core/acomodo";
 import { buildDxf } from "./core/export";
 import {
   DEFAULT_ALIGN, DEFAULT_MANDREL, DEFAULT_PREFORM, mandrelParametric, preformParametric, profileFromDxf, profileFromStep,
@@ -382,9 +384,11 @@ function renderAlloy() {
 let scale = heatScale([], state.heat);
 
 const lastRadial = { m: 0, p: 0 };
+const acLast = { m: 0, p: 0 };
 
 function recompute(keepProgress = false) {
   lastRadial.m = num("mDx", 0); lastRadial.p = num("pDx", 0);
+  acLast.m = num("mDz", 0); acLast.p = num("pDz", 0);
   if (!state.nc) return;
   buildMandrel();
   buildPreform();
@@ -690,6 +694,8 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
       }
       recompute();
       refitViews();
+      updateAcomodoUI();
+      if (role !== "nc") { const d = diagnoseAcomodo(); if (d.issues.length) toast("Detectado: " + d.issues.join(" · ") + ". Usa «✨ Corregir y acomodar»."); }
     } catch (e) {
       setStatus(role === "mandrel" ? "stMandrel" : role === "preform" ? "stPreform" : "stNc", "Error: " + (e instanceof Error ? e.message : String(e)), true);
     }
@@ -861,6 +867,309 @@ function buildProfileDxf(): string {
 }
 
 // ---------- eventos ----------
+
+// ---------- Acomodo fácil (mandril y preforma respecto a la trayectoria) ----------
+type AcTarget = "both" | "mandrel" | "preform";
+const acLink = () => $<HTMLInputElement>("acLink").checked;
+const acTarget = (): AcTarget => ($<HTMLSelectElement>("acTarget").value as AcTarget) || "both";
+
+function rawDxfInfo(text: string | undefined): RawInfo | null {
+  if (!text) return null;
+  try {
+    const ents = parseDxf(text);
+    let yMin = Infinity, yMax = -Infinity, xMin = Infinity, xMax = -Infinity, n = 0;
+    for (const e of ents) for (const p of e.pts) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      n++; yMin = Math.min(yMin, p.y); yMax = Math.max(yMax, p.y); xMin = Math.min(xMin, p.x); xMax = Math.max(xMax, p.x);
+    }
+    return n ? { yMin, yMax, xMin, xMax, n } : null;
+  } catch { return null; }
+}
+
+/** Perfil del mandril sin ΔZ/ΔX (con Voltear Z aplicado), en su propio sistema. */
+function mandrelProfileNoShift(flipZ: boolean, dxfY?: "diameter" | "radius"): P2[] {
+  const a: AlignOpts = { ...DEFAULT_ALIGN, flipZ, dxfY: dxfY ?? ($<HTMLSelectElement>("dxfY").value as "diameter" | "radius") };
+  try {
+    if (state.mandrelSrc.kind === "step" && state.mandrelSrc.text) return profileFromStep(state.mandrelSrc.text, "mandrel", a, state.mandrelSrc.name, $<HTMLInputElement>("mInner").checked).work.pts;
+    if (state.mandrelSrc.kind === "dxf" && state.mandrelSrc.text) return profileFromDxf(state.mandrelSrc.text, "mandrel", a, state.mandrelSrc.name).work.pts;
+    return applyAlign(mandrelParametric(state.mandrelParam), a);
+  } catch { return []; }
+}
+
+/** Sección de la preforma en (z, Ø) sin ΔZ/ΔX, antes de Voltear Z. */
+function preformSectionRaw(dxfY?: "diameter" | "radius"): { pts: { z: number; d: number }[]; closed: boolean }[] {
+  const mode = dxfY ?? ($<HTMLSelectElement>("pDxfY").value as "diameter" | "radius");
+  try {
+    if (state.preformSrc.kind === "dxf" && state.preformSrc.text) {
+      return parseDxf(state.preformSrc.text).filter((e) => e.pts.length >= 2).map((e) => ({
+        closed: !!e.closed || Math.hypot(e.pts[0].x - e.pts[e.pts.length - 1].x, e.pts[0].y - e.pts[e.pts.length - 1].y) < 1e-6,
+        pts: e.pts.map((p) => ({ z: p.x, d: mode === "radius" ? 2 * Math.abs(p.y) : Math.abs(p.y) })),
+      }));
+    }
+    if (state.preformSrc.kind === "step" && state.preformSrc.text) {
+      const r = profileFromStep(state.preformSrc.text, "preform", { ...DEFAULT_ALIGN }, state.preformSrc.name);
+      const out: { pts: { z: number; d: number }[]; closed: boolean }[] = [];
+      if (r.outer) out.push({ closed: false, pts: r.outer.map((p) => ({ z: p.z, d: 2 * p.r })) });
+      if (r.inner) out.push({ closed: false, pts: r.inner.map((p) => ({ z: p.z, d: 2 * p.r })) });
+      return out;
+    }
+  } catch { /* sin sección */ }
+  return [];
+}
+
+/** Muestras de contacto: punto del círculo de nariz más cercano al mandril (con F2), en cortes de ambas cabezas. */
+function forgeContactEnv(mandrelRef: P2[]) {
+  const samples: ContactSample[] = [];
+  const ncs = [state.nc, state.heads === 2 ? state.nc2 : null];
+  for (const nc of ncs) {
+    if (!nc) continue;
+    for (const mv of nc.moves) {
+      if (mv.rapid || !mv.pts || mv.pts.length < 2) continue;
+      const ts = resolveToolSafe(mv.tool);
+      const zSpan = Math.abs(mv.pts[mv.pts.length - 1].z - mv.pts[0].z);
+      if (zSpan < 0.5) continue;
+      for (let i = 0; i < mv.pts.length; i++) {
+        const p = mv.pts[i];
+        const cz = p.z + ts.f2z, cr = Math.abs(p.r) + ts.f2x / 2;
+        // Contacto aproximado radial: centro de nariz menos el radio de nariz (igual que Studio v2).
+        void mandrelRef; void contactPoint;
+        samples.push({ z: cz, rc: cr - ts.nose, nose: ts.nose });
+      }
+    }
+  }
+  return buildContactEnv(samples);
+}
+function resolveToolSafe(tool: string) {
+  try { return resolveTool(state.tools, tool); } catch { return { nose: 12, dia: 280, f2x: 0, f2z: 0 }; }
+}
+
+function mandrelRefForContact(): P2[] {
+  // Referencia: mandril colocado con el mejor ajuste aproximado no hace falta; usar el perfil actual si ya está cerca,
+  // si no, el perfil en su sitio. El punto de contacto solo depende de la forma local.
+  return state.mandrel.length >= 2 ? state.mandrel : mandrelProfileNoShift(false);
+}
+
+interface AcDiag { issues: string[]; mandrel?: ReturnType<typeof detectOrientation>; preform?: ReturnType<typeof detectOrientation>; mandrelFlip?: boolean; preformFlip?: boolean }
+function diagnoseAcomodo(): AcDiag {
+  const issues: string[] = [];
+  const out: AcDiag = { issues };
+  const env = forgeContactEnv(mandrelRefForContact());
+  const refDia = env.diaMax;
+  if (state.mandrelSrc.kind === "dxf") {
+    const d = detectOrientation(rawDxfInfo(state.mandrelSrc.text), refDia);
+    out.mandrel = d;
+    const cur = $<HTMLSelectElement>("dxfY").value === "radius";
+    const iss: string[] = [];
+    // debajo del eje: Forge ya lo refleja con |r|, no es un problema
+    if (d.radius !== null && d.radius !== cur) iss.push(d.radius ? "en radio (se ve a media altura)" : "en diámetro");
+    if (env.ok) {
+      const base = mandrelProfileNoShift(false, d.radius ? "radius" : d.radius === false ? "diameter" : undefined);
+      const fit = fitMandrelToContact(base, env);
+      out.mandrelFlip = fit.flipZ;
+      if (fit.ok && fit.reliable && fit.flipZ !== $<HTMLInputElement>("mFlip").checked) iss.push("volteado en Z");
+    }
+    if (iss.length) issues.push("Mandril: " + iss.join(", "));
+  }
+  if (state.preformSrc.kind === "dxf") {
+    const d = detectOrientation(rawDxfInfo(state.preformSrc.text), refDia);
+    out.preform = d;
+    const cur = $<HTMLSelectElement>("pDxfY").value === "radius";
+    const iss: string[] = [];
+    // debajo del eje: Forge ya lo refleja con |r|, no es un problema
+    if (d.radius !== null && d.radius !== cur) iss.push(d.radius ? "en radio (se ve a media altura)" : "en diámetro");
+    if (state.mandrel.length >= 2) {
+      const seat = seatPreformOnMandrel(preformSectionRaw(d.radius ? "radius" : d.radius === false ? "diameter" : undefined), state.mandrel, num("mDx", 0));
+      out.preformFlip = seat.flipZ;
+      if (seat.ok && seat.reliable && seat.flipZ !== $<HTMLInputElement>("pFlip").checked) iss.push("volteada en Z");
+    }
+    if (iss.length) issues.push("Preforma: " + iss.join(", "));
+  }
+  return out;
+}
+
+function updateAcomodoUI() {
+  const alert = document.getElementById("acAlert"); if (!alert) return;
+  const d = diagnoseAcomodo();
+  if (d.issues.length) {
+    $("acAlertTxt").textContent = "⚠ Detectado: " + d.issues.join(" · ") + ".";
+    alert.hidden = false;
+  } else alert.hidden = true;
+}
+
+function setAcStatus(t: string, err = false) { setStatus("stAcomodo", t, err); }
+
+function acomodarAuto() {
+  const parts: string[] = [], warns: string[] = [];
+  const hasMandrelFile = state.mandrelSrc.kind !== "param";
+  // 1) Mandril bajo la trayectoria
+  if (hasMandrelFile) {
+    const d = state.mandrelSrc.kind === "dxf" ? detectOrientation(rawDxfInfo(state.mandrelSrc.text), forgeContactEnv(mandrelRefForContact()).diaMax) : null;
+    if (d && d.radius !== null) $<HTMLSelectElement>("dxfY").value = d.radius ? "radius" : "diameter";
+    const base0 = mandrelProfileNoShift(false);
+    // contacto usando el mandril en su forma, colocado provisionalmente en su propio Z
+    const env = forgeContactEnv(base0);
+    const fit = fitMandrelToContact(base0, env);
+    if (fit.ok) {
+      $<HTMLInputElement>("mFlip").checked = fit.flipZ;
+      setDz("mDz", fit.dz);
+      setDx("mDx", 0);
+      parts.push("Mandril ΔZ " + signed(fit.dz) + " mm (pared ~" + fit.meanW.toFixed(1) + " mm, mín " + fit.minW.toFixed(1) + " mm)" + (fit.flipZ ? " · Z volteada" : "") + (d?.radius ? " · radio" : ""));
+      if (!fit.reliable) warns.push("mandril aproximado: revísalo con «Mover con el dedo»");
+    } else warns.push(fit.msg || "mandril sin acomodar");
+    setStatus("stAlignM", "✨ " + (fit.ok ? "Mandril acomodado bajo la trayectoria: ΔZ " + signed(fit.dz) + " mm" : (fit.msg || "")));
+  } else {
+    warns.push("el mandril es paramétrico (no se mueve)");
+  }
+  buildMandrel();
+  // 2) Preforma asentada sobre el mandril
+  if (state.preformSrc.kind !== "param" && state.preformSrc.text) {
+    const env = forgeContactEnv(state.mandrel);
+    if (state.preformSrc.kind === "dxf") {
+      const d = detectOrientation(rawDxfInfo(state.preformSrc.text), env.diaMax);
+      if (d.radius !== null) $<HTMLSelectElement>("pDxfY").value = d.radius ? "radius" : "diameter";
+    }
+    const sec = preformSectionRaw();
+    const seat = seatPreformOnMandrel(sec, state.mandrel, num("mDx", 0));
+    if (seat.ok) {
+      $<HTMLInputElement>("pFlip").checked = seat.flipZ;
+      setDz("pDz", seat.dz);
+      setDx("pDx", 0);
+      state.preformManual = true;
+      parts.push("Preforma ΔZ " + signed(seat.dz) + " mm (asentada en mandril, holgura media " + seat.meanGap.toFixed(2) + " mm)" + (seat.flipZ ? " · Z volteada" : ""));
+      if (!seat.reliable) warns.push("preforma aproximada");
+      setStatus("stAlignP", "✨ Preforma asentada sobre el mandril: ΔZ " + signed(seat.dz) + " mm" + (seat.flipZ ? " · Z volteado" : ""));
+    } else {
+      const ok = autoAlignPreform(false);
+      if (ok) parts.push("Preforma alineada con el método anterior");
+      else warns.push(seat.msg || "preforma sin asentar");
+    }
+    setStatus("stRadialP", "");
+  }
+  recompute(true);
+  refitViews();
+  updateAcomodoUI();
+  const txt = (parts.length ? parts.join(" · ") : "Nada que acomodar") + (warns.length ? " · ⚠ " + warns.join(" · ") : "");
+  setAcStatus(txt, !parts.length);
+  toast(parts.length ? "Acomodo aplicado." : txt);
+}
+
+/** Mueve capas en Z (mm) y ΔX/ΔØ (mm). Respeta «juntos». */
+function acNudge(target: AcTarget, dz: number, dx: number) {
+  let t = target;
+  if (acLink() && t !== "both") t = "both";
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  if (t === "both" || t === "mandrel") { setDz("mDz", r2(num("mDz", 0) + dz)); if (dx) setDx("mDx", num("mDx", 0) + dx); }
+  if (t === "both" || t === "preform") { setDz("pDz", r2(num("pDz", 0) + dz)); if (dx) setDx("pDx", num("pDx", 0) + dx); state.preformManual = true; }
+  recompute(true);
+  updateAcHud();
+}
+
+let acMode: null | { kind: "drag" | "two"; step: 1 | 2; p1: { z: number; r: number } | null; lockX: boolean; includeX: boolean } = null;
+let acHud: HTMLElement | null = null;
+function ensureAcHud() {
+  if (acHud) return acHud;
+  acHud = document.createElement("div");
+  acHud.className = "ac-hud"; acHud.id = "acHud"; acHud.hidden = true;
+  $("pane2d").appendChild(acHud);
+  return acHud;
+}
+function acTargetLabel() {
+  const t = acTarget();
+  if (t === "both" || acLink()) return "mandril + preforma";
+  return t === "mandrel" ? "mandril" : "preforma";
+}
+function updateAcHud() {
+  if (!acHud || !acMode) return;
+  const title = acHud.querySelector(".ac-hud-title");
+  if (!title) return;
+  if (acMode.kind === "drag") title.textContent = "✋ Arrastra para mover: " + acTargetLabel() + " · Mandril ΔZ " + num("mDz", 0).toFixed(2) + " · Preforma ΔZ " + num("pDz", 0).toFixed(2);
+  else title.textContent = acMode.step === 1 ? "📍 Paso 1/2: toca un punto de referencia en la pieza" : "📍 Paso 2/2: ahora toca dónde debe quedar en la trayectoria";
+}
+function stopAcMode() {
+  acMode = null;
+  const c = $("c2d"); c.classList.remove("ac-drag", "ac-tap");
+  if (acHud) acHud.hidden = true;
+  for (const id of ["btnAcDrag", "btnAcTwo"]) { $(id).classList.remove("active"); $(id).setAttribute("aria-pressed", "false"); }
+}
+function showAcHud(kind: "drag" | "two") {
+  const hud = ensureAcHud();
+  hud.innerHTML = '<div class="ac-hud-title"></div><div class="ac-hud-btns">' +
+    (kind === "drag" ? '<label class="chk"><input type="checkbox" id="acHudLockX" /> Solo Z (bloquear X)</label>' : '<label class="chk"><input type="checkbox" id="acHudIncX" /> También mover X</label>') +
+    '<button type="button" class="btn mini" id="acHudFlipZ">↔ Voltear Z</button>' +
+    '<button type="button" class="btn mini done" id="acHudDone">' + (kind === "drag" ? "✓ Listo" : "Cancelar") + "</button></div>";
+  hud.hidden = false;
+  const lock = hud.querySelector<HTMLInputElement>("#acHudLockX"); if (lock) lock.onchange = () => { if (acMode) acMode.lockX = lock.checked; };
+  const inc = hud.querySelector<HTMLInputElement>("#acHudIncX"); if (inc) inc.onchange = () => { if (acMode) acMode.includeX = inc.checked; };
+  hud.querySelector<HTMLButtonElement>("#acHudFlipZ")!.onclick = () => {
+    const t = acTarget(); const both = t === "both" || acLink();
+    if (both || t === "mandrel") $<HTMLInputElement>("mFlip").checked = !$<HTMLInputElement>("mFlip").checked;
+    if (both || t === "preform") { $<HTMLInputElement>("pFlip").checked = !$<HTMLInputElement>("pFlip").checked; state.preformManual = true; }
+    recompute(true); updateAcHud();
+  };
+  hud.querySelector<HTMLButtonElement>("#acHudDone")!.onclick = () => stopAcMode();
+  updateAcHud();
+}
+function startAcMode(kind: "drag" | "two") {
+  if (acMode && acMode.kind === kind) { stopAcMode(); return; }
+  stopAcMode();
+  acMode = { kind, step: 1, p1: null, lockX: false, includeX: false };
+  $("c2d").classList.add(kind === "drag" ? "ac-drag" : "ac-tap");
+  const b = $(kind === "drag" ? "btnAcDrag" : "btnAcTwo"); b.classList.add("active"); b.setAttribute("aria-pressed", "true");
+  if (window.matchMedia("(max-width: 900px)").matches) { $("side").classList.remove("open"); $("backdrop").classList.remove("show"); }
+  if ($("pane2d").clientWidth < 10) toast("Cambia a la vista 2D para mover con el dedo.");
+  showAcHud(kind);
+}
+
+function bindAcomodo() {
+  $("btnAcAuto").onclick = () => acomodarAuto();
+  $("btnAcFix").onclick = () => acomodarAuto();
+  $("btnAcDrag").onclick = () => startAcMode("drag");
+  $("btnAcTwo").onclick = () => startAcMode("two");
+  const cv = $<HTMLCanvasElement>("c2d");
+  let dragPrev: { z: number; r: number } | null = null;
+  let tapDown: { x: number; y: number; moved: number } | null = null;
+  const ptrs = new Set<number>();
+  cv.addEventListener("pointerdown", (e) => {
+    ptrs.add(e.pointerId);
+    if (!acMode) return;
+    if (ptrs.size > 1) { dragPrev = null; tapDown = null; return; }
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    try { cv.setPointerCapture(e.pointerId); } catch { /* */ }
+    if (acMode.kind === "drag") dragPrev = view2d.worldAt(e.clientX, e.clientY);
+    else tapDown = { x: e.clientX, y: e.clientY, moved: 0 };
+  }, true);
+  cv.addEventListener("pointermove", (e) => {
+    if (!acMode) return;
+    if (acMode.kind === "drag" && dragPrev) {
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      const w = view2d.worldAt(e.clientX, e.clientY); if (!w) return;
+      const dz = w.z - dragPrev.z, dr = acMode.lockX ? 0 : w.r - dragPrev.r;
+      dragPrev = w;
+      acNudge(acTarget(), dz, 2 * dr);
+    } else if (acMode.kind === "two" && tapDown) {
+      tapDown.moved = Math.max(tapDown.moved, Math.hypot(e.clientX - tapDown.x, e.clientY - tapDown.y));
+    }
+  }, true);
+  const up = (e: PointerEvent) => {
+    ptrs.delete(e.pointerId);
+    if (!acMode) return;
+    if (acMode.kind === "drag") { if (dragPrev) { e.stopPropagation(); e.stopImmediatePropagation(); } dragPrev = null; return; }
+    const t = tapDown; tapDown = null;
+    if (!t || t.moved >= 10) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    const w = view2d.worldAt(e.clientX, e.clientY); if (!w) return;
+    if (acMode.step === 1) { acMode.p1 = w; acMode.step = 2; updateAcHud(); return; }
+    const p1 = acMode.p1!;
+    const dz = w.z - p1.z, dx = acMode.includeX ? 2 * (Math.abs(w.r) - Math.abs(p1.r)) : 0;
+    acNudge(acTarget(), dz, dx);
+    const msg = "Alineado: ΔZ " + signed(dz) + " mm" + (acMode.includeX ? " · ΔX " + signed(dx) + " mm" : " (X sin cambio)") + ".";
+    setAcStatus(msg); toast(msg);
+    stopAcMode();
+  };
+  cv.addEventListener("pointerup", up, true);
+  cv.addEventListener("pointercancel", (e) => { ptrs.delete(e.pointerId); dragPrev = null; tapDown = null; }, true);
+}
+
 function bindUI() {
   $("btnDemo").onclick = () => loadDemo(1);
   $("btnDemo2").onclick = () => loadDemo(2);
@@ -947,8 +1256,17 @@ function bindUI() {
   $<HTMLInputElement>("temp").onchange = () => { state.tempC = num("temp", state.tempC); recompute(true); };
   $<HTMLInputElement>("limPass").onchange = () => recompute(true);
   $<HTMLInputElement>("limTotal").onchange = () => recompute(true);
-  for (const id of ["mDz", "mFlip", "dxfY", "mInner"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
-  for (const id of ["pDz", "pFlip"]) $(id).addEventListener("change", () => { state.preformManual = true; setStatus("stAlignP", "Ajuste manual: ΔZ " + num("pDz", 0).toFixed(2) + " mm"); recompute(true); refitViews(); });
+  for (const id of ["mFlip", "dxfY", "mInner"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
+  $("mDz").addEventListener("change", () => {
+    if (acLink()) { const d = num("mDz", 0) - acLast.m; setDz("pDz", Math.round((num("pDz", 0) + d) * 100) / 100); state.preformManual = true; }
+    acLast.m = num("mDz", 0);
+    recompute(true); refitViews();
+  });
+  for (const id of ["pDz", "pFlip"]) $(id).addEventListener("change", () => {
+    if (id === "pDz" && acLink()) { const d = num("pDz", 0) - acLast.p; setDz("mDz", Math.round((num("mDz", 0) + d) * 100) / 100); }
+    acLast.p = num("pDz", 0); acLast.m = num("mDz", 0);
+    state.preformManual = true; setStatus("stAlignP", "Ajuste manual: ΔZ " + num("pDz", 0).toFixed(2) + " mm"); recompute(true); refitViews();
+  });
   const radialChanged = (id: string) => {
     if (id === "pDx") setStatus("stRadialP", "Ajuste manual: ΔX " + signed(num("pDx", 0)) + " mm");
     else setStatus("stRadialP", "");
@@ -983,6 +1301,13 @@ function bindUI() {
   });
   document.querySelectorAll<HTMLButtonElement>("[data-nudge]").forEach((b) => b.onclick = () => {
     const id = b.dataset.nudge!;
+    if (document.getElementById("acLink") && acLink()) {
+      const d = parseFloat(b.dataset.d!);
+      const isX = id === "mDx" || id === "pDx";
+      acNudge("both", isX ? 0 : d, isX ? d : 0);
+      refitViews();
+      return;
+    }
     if (id === "mDx" || id === "pDx") {
       setDx(id, num(id, 0) + parseFloat(b.dataset.d!));
       radialChanged(id);
@@ -1012,6 +1337,7 @@ function bindUI() {
   $("btnRemoveNc").onclick = () => removeNc();
   for (const id of ["tsActive", "tsAutoZ", "tsAutoD", "tsSide"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
   for (const id of ["tsZ", "tsD", "tsT"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
+  bindAcomodo();
   bindFile("fileMandrel", "mandrel");
   bindFile("filePreform", "preform");
   bindFile("fileNc", "nc");
