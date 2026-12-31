@@ -56,6 +56,30 @@
             <label>Mover <select id="acTarget"><option value="both">Mandril + preforma</option><option value="mandrel">Solo mandril</option><option value="preform">Solo preforma</option></select></label>
           </div>
           <div class="status" id="stAcomodo">Coloca el mandril bajo la trayectoria (descontando el radio de nariz de cada herramienta) y asienta la preforma sobre el mandril. No cambia el programa NC.</div>
+          <div class="ac-realdims" id="secRealDims" style="margin-top:8px;padding:8px;border:1px solid #334155;border-radius:8px">
+            <div style="font-size:12px;font-weight:700;margin-bottom:4px">📐 Ajustar con medidas reales <span style="font-weight:400;opacity:.75">(no toca el NC)</span></div>
+            <div class="ac-row" style="margin-bottom:4px">
+              <label>Pieza <select id="fDimPiece"><option value="preform">Preforma / Casting</option><option value="mandrel">Mandril</option></select></label>
+            </div>
+            <div class="status" id="stForgeDims" style="margin:4px 0">Actual: —</div>
+            <div class="ac-row" style="gap:6px;flex-wrap:wrap">
+              <label style="font-size:11px">Largo Z (mm) <input id="fDimL" type="text" inputmode="decimal" style="width:72px" placeholder="largo" /></label>
+              <label style="font-size:11px">Ø máx (mm) <input id="fDimDMax" type="text" inputmode="decimal" style="width:72px" placeholder="Ø máx" /></label>
+              <label style="font-size:11px">2.º Ø (mm) <input id="fDimDMin" type="text" inputmode="decimal" style="width:68px" placeholder="opcional" /></label>
+            </div>
+            <div class="ac-row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
+              <button class="btn mini" type="button" id="btnFDimTwo" aria-pressed="false">📏 Medir 2 puntos 0/2</button>
+              <select id="fDimAxis" style="font-size:11px"><option value="z">Cota en Z</option><option value="dia">Cota en Ø</option><option value="both">Ambos</option></select>
+              <input id="fDimTwoMm" type="text" inputmode="decimal" style="width:68px" placeholder="mm reales" hidden />
+            </div>
+            <div class="status" id="stForgeDimTwo" hidden></div>
+            <div class="status" id="stForgeDimWarn" style="color:#f59e0b" hidden></div>
+            <div class="status" id="stForgeDimApply" style="color:#4ade80" hidden></div>
+            <div class="ac-row" style="gap:6px;margin-top:6px">
+              <button class="btn mini primary" type="button" id="btnFDimApply">✓ Aplicar medidas</button>
+              <button class="btn mini" type="button" id="btnFDimReset" disabled>↺ Restablecer</button>
+            </div>
+          </div>
           <details class="ac-guide"><summary>❓ ¿Dónde va Z0 / X0?</summary><ul>
             <li><b>X0 (eje):</b> es el centro del mandril (Ø=0). En Forge un DXF dibujado debajo del eje se sube solo (se toma su distancia al eje). Si la pieza sale a media altura o al doble, revisa <b>DXF Y</b> (Ø o Radio).</li>
             <li><b>Z0:</b> es el cero axial del programa. En Forge +Z va a la derecha. Si la pieza quedó al revés, marca <b>↔ Voltear Z</b>.</li>

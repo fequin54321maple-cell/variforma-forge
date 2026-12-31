@@ -1,3 +1,4 @@
+import { IDENTITY_ADJUST, isIdentityAdjust, measureZR, applyDimAdjust, computeDimAdjust, diffDimsWarning, parseMm, type DimAdjust } from "./core/realDims";
 // Variforma Forge · interfaz principal (100% local).
 import "./style.css";
 import type { P2 } from "./core/geom";
@@ -59,6 +60,9 @@ const state = {
   preformManual: false,
   lastAuto: null as { dz: number; flipZ: boolean; note: string } | null,
   fitKey: "",
+  mandrelAdj: { ...IDENTITY_ADJUST } as DimAdjust,
+  preformAdj: { ...IDENTITY_ADJUST } as DimAdjust,
+  dimTwoPts: [] as P2[],
 };
 
 const view2d = new View2D($<HTMLCanvasElement>("c2d"));
@@ -123,12 +127,14 @@ function buildMandrel() {
       state.mandrel = applyAlign(mandrelParametric(state.mandrelParam), a);
     }
     if (state.mandrel.length < 2) throw new Error("Perfil de mandril vacío.");
+    state.mandrel = applyDimAdjust(state.mandrel, state.mandrelAdj);
     setStatus("stMandrel", state.mandrelSrc.name + " · Z " + state.mandrel[0].z.toFixed(1) + " → " + state.mandrel[state.mandrel.length - 1].z.toFixed(1) + " mm");
   } catch (e) {
     setStatus("stMandrel", "Error: " + (e instanceof Error ? e.message : String(e)) + " · se usa paramétrico", true);
     state.mandrel = mandrelParametric(state.mandrelParam);
   }
   showDiameter("mandrel", state.mandrel);
+  updateForgeDimsUI();
 }
 
 function buildPreform() {
@@ -147,7 +153,8 @@ function buildPreform() {
       state.rawPreOuter = r.outer || r.work.pts;
       state.rawPreInner = r.inner || null;
       if (outer.length < 3) throw new Error("Perfil de preforma vacío.");
-      state.preOuter = outer; state.preInner = inner;
+      state.preOuter = applyDimAdjust(outer, state.preformAdj);
+      state.preInner = inner ? applyDimAdjust(inner, state.preformAdj) : undefined;
     }
     const z0 = state.preOuter[0].z, z1 = state.preOuter[state.preOuter.length - 1].z;
     setStatus("stPreform", state.preformSrc.name + " · Z " + z0.toFixed(1) + " → " + z1.toFixed(1) + " mm · largo " + (z1 - z0).toFixed(1) + " mm");
@@ -157,6 +164,7 @@ function buildPreform() {
     state.preOuter = r.outer; state.preInner = r.inner;
   }
   showDiameter("preform", state.preOuter, state.preInner);
+  updateForgeDimsUI();
 }
 
 /** Asienta la preforma radialmente desde su perfil base, sin acumular ajustes anteriores. */
@@ -1064,7 +1072,7 @@ function acNudge(target: AcTarget, dz: number, dx: number) {
   updateAcHud();
 }
 
-let acMode: null | { kind: "drag" | "two"; step: 1 | 2; p1: { z: number; r: number } | null; lockX: boolean; includeX: boolean } = null;
+let acMode: null | { kind: "drag" | "two" | "measure"; step: 1 | 2; p1: { z: number; r: number } | null; lockX: boolean; includeX: boolean } = null;
 let acHud: HTMLElement | null = null;
 function ensureAcHud() {
   if (acHud) return acHud;
@@ -1083,15 +1091,16 @@ function updateAcHud() {
   const title = acHud.querySelector(".ac-hud-title");
   if (!title) return;
   if (acMode.kind === "drag") title.textContent = "✋ Arrastra para mover: " + acTargetLabel() + " · Mandril ΔZ " + num("mDz", 0).toFixed(2) + " · Preforma ΔZ " + num("pDz", 0).toFixed(2);
+  else if (acMode.kind === "measure") title.textContent = acMode.step === 1 ? "📏 Medir 1/2: toca el primer extremo de la cota en la pieza" : "📏 Medir 2/2: toca el segundo extremo de la cota en la pieza";
   else title.textContent = acMode.step === 1 ? "📍 Paso 1/2: toca un punto de referencia en la pieza" : "📍 Paso 2/2: ahora toca dónde debe quedar en la trayectoria";
 }
 function stopAcMode() {
   acMode = null;
   const c = $("c2d"); c.classList.remove("ac-drag", "ac-tap");
   if (acHud) acHud.hidden = true;
-  for (const id of ["btnAcDrag", "btnAcTwo"]) { $(id).classList.remove("active"); $(id).setAttribute("aria-pressed", "false"); }
+  for (const id of ["btnAcDrag", "btnAcTwo", "btnFDimTwo"]) { $(id).classList.remove("active"); $(id).setAttribute("aria-pressed", "false"); }
 }
-function showAcHud(kind: "drag" | "two") {
+function showAcHud(kind: "drag" | "two" | "measure") {
   const hud = ensureAcHud();
   hud.innerHTML = '<div class="ac-hud-title"></div><div class="ac-hud-btns">' +
     (kind === "drag" ? '<label class="chk"><input type="checkbox" id="acHudLockX" /> Solo Z (bloquear X)</label>' : '<label class="chk"><input type="checkbox" id="acHudIncX" /> También mover X</label>') +
@@ -1109,19 +1118,95 @@ function showAcHud(kind: "drag" | "two") {
   hud.querySelector<HTMLButtonElement>("#acHudDone")!.onclick = () => stopAcMode();
   updateAcHud();
 }
-function startAcMode(kind: "drag" | "two") {
+function startAcMode(kind: "drag" | "two" | "measure") {
   if (acMode && acMode.kind === kind) { stopAcMode(); return; }
   stopAcMode();
   acMode = { kind, step: 1, p1: null, lockX: false, includeX: false };
   $("c2d").classList.add(kind === "drag" ? "ac-drag" : "ac-tap");
-  const b = $(kind === "drag" ? "btnAcDrag" : "btnAcTwo"); b.classList.add("active"); b.setAttribute("aria-pressed", "true");
+  const b = $(kind === "drag" ? "btnAcDrag" : kind === "measure" ? "btnFDimTwo" : "btnAcTwo"); b.classList.add("active"); b.setAttribute("aria-pressed", "true");
   if (window.matchMedia("(max-width: 900px)").matches) { $("side").classList.remove("open"); $("backdrop").classList.remove("show"); }
   if ($("pane2d").clientWidth < 10) toast("Cambia a la vista 2D para mover con el dedo.");
   showAcHud(kind);
 }
 
+function dimPieceRole(): "mandrel" | "preform" {
+  const el = document.getElementById("fDimPiece") as HTMLSelectElement | null;
+  return el && el.value === "mandrel" ? "mandrel" : "preform";
+}
+function currentForgeDims(role: "mandrel" | "preform") {
+  if (role === "mandrel") return measureZR(state.mandrel);
+  const all = state.preInner ? state.preOuter.concat(state.preInner) : state.preOuter;
+  return measureZR(all);
+}
+function updateForgeDimsUI() {
+  const st = document.getElementById("stForgeDims");
+  if (!st) return;
+  const role = dimPieceRole();
+  const cur = currentForgeDims(role);
+  const adj = role === "mandrel" ? state.mandrelAdj : state.preformAdj;
+  st.textContent = "Actual (" + (role === "mandrel" ? "Mandril" : "Preforma") + "): L = " + cur.length.toFixed(2) + " mm · Ø máx = " + cur.diaMax.toFixed(2) + " mm · Ø mín = " + cur.diaMin.toFixed(2) + " mm";
+  const tL = parseMm(($<HTMLInputElement>("fDimL")).value);
+  const tMax = parseMm(($<HTMLInputElement>("fDimDMax")).value);
+  const tMin = parseMm(($<HTMLInputElement>("fDimDMin")).value);
+  const warn = diffDimsWarning(cur, tL, tMax, tMin);
+  const wEl = $("stForgeDimWarn");
+  wEl.hidden = !warn;
+  if (warn) wEl.textContent = warn;
+  const btnTwo = $("btnFDimTwo");
+  btnTwo.textContent = "📏 Medir 2 puntos " + (state.dimTwoPts.length === 2 ? "✓" : state.dimTwoPts.length + "/2");
+  const twoMmEl = $<HTMLInputElement>("fDimTwoMm");
+  twoMmEl.hidden = state.dimTwoPts.length !== 2;
+  const twoSt = $("stForgeDimTwo");
+  if (state.dimTwoPts.length === 2) {
+    const [a, b] = state.dimTwoPts;
+    twoSt.hidden = false;
+    twoSt.textContent = "Medido: ΔZ = " + Math.abs(b.z - a.z).toFixed(2) + " mm · ΔØ = " + (2 * Math.abs(b.r - a.r)).toFixed(2) + " mm";
+  } else {
+    twoSt.hidden = true;
+  }
+  ($<HTMLButtonElement>("btnFDimReset")).disabled = isIdentityAdjust(adj);
+}
+
 function bindAcomodo() {
   $("btnAcAuto").onclick = () => acomodarAuto();
+  $<HTMLSelectElement>("fDimPiece").onchange = () => { state.dimTwoPts = []; updateForgeDimsUI(); };
+  for (const id of ["fDimL", "fDimDMax", "fDimDMin"]) $(id).addEventListener("input", () => updateForgeDimsUI());
+  $("btnFDimTwo").onclick = () => startAcMode("measure");
+  $("btnFDimApply").onclick = () => {
+    const role = dimPieceRole();
+    const cur = currentForgeDims(role);
+    const prev = role === "mandrel" ? state.mandrelAdj : state.preformAdj;
+    const tTwo = parseMm($<HTMLInputElement>("fDimTwoMm").value);
+    const axis = ($<HTMLSelectElement>("fDimAxis").value as "z" | "dia" | "both") || "z";
+    const twoPt = state.dimTwoPts.length === 2 && tTwo ? { a: state.dimTwoPts[0], b: state.dimTwoPts[1], realMm: tTwo, axis } : undefined;
+    const res = computeDimAdjust({
+      prev, current: cur,
+      targetLength: parseMm($<HTMLInputElement>("fDimL").value),
+      targetDiaMax: parseMm($<HTMLInputElement>("fDimDMax").value),
+      targetDiaMin: parseMm($<HTMLInputElement>("fDimDMin").value),
+      twoPt,
+    });
+    const apEl = $("stForgeDimApply");
+    if (!res.ok) { toast(res.summary); apEl.hidden = false; apEl.style.color = "#f87171"; apEl.textContent = res.summary; return; }
+    if (role === "mandrel") state.mandrelAdj = res.adj;
+    else state.preformAdj = res.adj;
+    state.dimTwoPts = []; $<HTMLInputElement>("fDimTwoMm").value = "";
+    const msg = res.summary + (res.warning ? " " + res.warning : "");
+    apEl.hidden = false; apEl.style.color = "#4ade80"; apEl.textContent = msg;
+    recompute(true);
+    updateForgeDimsUI();
+    toast(msg);
+  };
+  $("btnFDimReset").onclick = () => {
+    const role = dimPieceRole();
+    if (role === "mandrel") state.mandrelAdj = { ...IDENTITY_ADJUST };
+    else state.preformAdj = { ...IDENTITY_ADJUST };
+    state.dimTwoPts = []; $<HTMLInputElement>("fDimTwoMm").value = "";
+    const apEl = $("stForgeDimApply");
+    apEl.hidden = false; apEl.style.color = "#94a3b8"; apEl.textContent = "Medidas restablecidas al DXF/STP original.";
+    recompute(true);
+    updateForgeDimsUI();
+  };
   $("btnAcFix").onclick = () => acomodarAuto();
   $("btnAcDrag").onclick = () => startAcMode("drag");
   $("btnAcTwo").onclick = () => startAcMode("two");
@@ -1146,7 +1231,7 @@ function bindAcomodo() {
       const dz = w.z - dragPrev.z, dr = acMode.lockX ? 0 : w.r - dragPrev.r;
       dragPrev = w;
       acNudge(acTarget(), dz, 2 * dr);
-    } else if (acMode.kind === "two" && tapDown) {
+    } else if ((acMode.kind === "two" || acMode.kind === "measure") && tapDown) {
       tapDown.moved = Math.max(tapDown.moved, Math.hypot(e.clientX - tapDown.x, e.clientY - tapDown.y));
     }
   }, true);
@@ -1158,8 +1243,15 @@ function bindAcomodo() {
     if (!t || t.moved >= 10) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
     const w = view2d.worldAt(e.clientX, e.clientY); if (!w) return;
-    if (acMode.step === 1) { acMode.p1 = w; acMode.step = 2; updateAcHud(); return; }
+    if (acMode.step === 1) { acMode.p1 = w; acMode.step = 2; if (acMode.kind === "measure") { state.dimTwoPts = [w]; updateForgeDimsUI(); } updateAcHud(); return; }
     const p1 = acMode.p1!;
+    if (acMode.kind === "measure") {
+      state.dimTwoPts = [p1, w];
+      stopAcMode();
+      updateForgeDimsUI();
+      toast("2 puntos marcados. Escribe la medida real del plano y pulsa Aplicar medidas.");
+      return;
+    }
     const dz = w.z - p1.z, dx = acMode.includeX ? 2 * (Math.abs(w.r) - Math.abs(p1.r)) : 0;
     acNudge(acTarget(), dz, dx);
     const msg = "Alineado: ΔZ " + signed(dz) + " mm" + (acMode.includeX ? " · ΔX " + signed(dx) + " mm" : " (X sin cambio)") + ".";
