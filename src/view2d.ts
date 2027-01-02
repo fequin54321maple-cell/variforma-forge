@@ -84,6 +84,13 @@ export class View2D {
     canvas.addEventListener("pointerleave", () => { this.hover = null; this.draw(); this.onHover?.(null); });
     canvas.addEventListener("dblclick", () => this.resetView());
   }
+  levelMarker: P2 | null = null;
+  scalePx() { return this.tf ? this.tf.sc : 1; }
+  beginNavigation(points: { id: number; x: number; y: number }[]) {
+    this.pointers.clear();
+    for (const p of points) this.pointers.set(p.id, { x: p.x, y: p.y });
+    this.pinchDist = this.pointers.size === 2 ? this.dist2() : 0;
+  }
   private dist2() { const [a, b] = [...this.pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); }
   private zoomAt(mx: number, my: number, f: number) {
     const nz = Math.max(0.3, Math.min(30, this.zoom * f));
@@ -233,6 +240,16 @@ export class View2D {
         lines.forEach((l, k) => ctx.fillText(l, bx + 7, by + 5 + k * 15));
         this.onHover?.(lines.join(" · "));
       } else this.onHover?.(null);
+    }
+
+    if (this.levelMarker) {
+      const mx = X(this.levelMarker.z), my = Y(this.levelMarker.r);
+      ctx.save();
+      ctx.strokeStyle = "#f97316"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(mx, my, 7, 0, Math.PI * 2);
+      ctx.moveTo(mx - 12, my); ctx.lineTo(mx + 12, my);
+      ctx.moveTo(mx, my - 12); ctx.lineTo(mx, my + 12);
+      ctx.stroke(); ctx.restore();
     }
 
     // título

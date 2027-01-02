@@ -219,3 +219,29 @@ table.tools tr.used td:first-child { color: var(--accent); }
 #pane2d { position: relative; }
 canvas.ac-drag { cursor: grab !important; }
 canvas.ac-tap { cursor: crosshair !important; }
+
+/* Acomodo rápido: desplazamiento X, giro e inversión */
+.ori-block { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+#secOrientation { border-color: #f97316; }
+#secQuickDx { border-color: #38bdf8; }
+.ori-title { font-size: 13px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+.ori-card { padding: 7px; margin-top: 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel2); }
+.ori-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+#side .ori-dx-label { color: var(--text); font-weight: 600; flex: 1; }
+#side .ori-head input { width: 82px; flex: none; min-width: 0; }
+.ori-card label { min-width: 0; }
+.ori-card input, .ori-card select { min-width: 0; width: 100%; }
+.ori-angles, .ori-dx-buttons { display: grid; gap: 4px; margin-top: 6px; }
+.ori-angles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ori-dx-buttons { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ori-angles .btn, .ori-dx-buttons .btn { padding: 5px 2px; text-align: center; }
+.ori-inverts, .ori-tools { margin: 6px 0 0; gap: 4px; }
+.ori-card .btn { white-space: normal; }
+.ori-dx-readout { margin-top: 5px; font-size: 12px; font-weight: 600; color: var(--text); }
+#oriToggleLink { margin: 5px 0 0; white-space: normal; }
+#oriResetAll { margin-top: 8px; white-space: normal; }
+.ac-hud.ac-hud-level { right: 48px; }
+@media (pointer: coarse), (max-width: 900px) {
+ .ori-block .btn { min-height: 36px; }
+ #side .ori-block input, #side .ori-block select { font-size: 16px; min-height: 36px; }
+}

@@ -55,6 +55,67 @@
           <div class="ac-row">
             <label>Mover <select id="acTarget"><option value="both">Mandril + preforma</option><option value="mandrel">Solo mandril</option><option value="preform">Solo preforma</option></select></label>
           </div>
+<div class="ori-block" id="secQuickDx">
+ <div class="ori-title">↕ Desplazar en X (ΔX / ΔØ)</div>
+ <div class="ori-card">
+ <div class="ori-head"><label class="ori-dx-label" for="qmDx">Mandril · ΔX / ΔØ (mm)</label><input id="qmDx" type="number" step="0.5" value="0" inputmode="decimal" aria-label="Mandril ΔX / ΔØ" /></div>
+ <div class="ori-dx-buttons">
+ <button class="btn mini" type="button" data-nudge="mDx" data-d="-10" aria-label="Mandril: reducir ΔX 10 mm">−10</button><button class="btn mini" type="button" data-nudge="mDx" data-d="-1" aria-label="Mandril: reducir ΔX 1 mm">−1</button><button class="btn mini" type="button" data-nudge="mDx" data-d="1" aria-label="Mandril: aumentar ΔX 1 mm">+1</button><button class="btn mini" type="button" data-nudge="mDx" data-d="10" aria-label="Mandril: aumentar ΔX 10 mm">+10</button>
+ <button class="btn mini" type="button" data-dx-zero="mandrel" title="Poner ΔX de Mandril en cero">↺ 0</button>
+ </div>
+ <div class="ori-dx-readout" id="qmDxText">ΔØ +0.00 mm · radio +0.00 mm</div>
+ </div>
+ <div class="ori-card">
+ <div class="ori-head"><label class="ori-dx-label" for="qpDx">Preforma / pieza · ΔX / ΔØ (mm)</label><input id="qpDx" type="number" step="0.5" value="0" inputmode="decimal" aria-label="Preforma / pieza ΔX / ΔØ" /></div>
+ <div class="ori-dx-buttons">
+ <button class="btn mini" type="button" data-nudge="pDx" data-d="-10" aria-label="Preforma / pieza: reducir ΔX 10 mm">−10</button><button class="btn mini" type="button" data-nudge="pDx" data-d="-1" aria-label="Preforma / pieza: reducir ΔX 1 mm">−1</button><button class="btn mini" type="button" data-nudge="pDx" data-d="1" aria-label="Preforma / pieza: aumentar ΔX 1 mm">+1</button><button class="btn mini" type="button" data-nudge="pDx" data-d="10" aria-label="Preforma / pieza: aumentar ΔX 10 mm">+10</button>
+ <button class="btn mini" type="button" data-dx-zero="preform" title="Poner ΔX de Preforma / pieza en cero">↺ 0</button>
+ </div>
+ <div class="ori-dx-readout" id="qpDxText">ΔØ +0.00 mm · radio +0.00 mm</div>
+ </div>
+ <p class="hint">X en diámetro. Positivo aleja del eje; negativo acerca. Radio = ΔX / 2.</p>
+ </div>
+ <div class="ori-block" id="secOrientation">
+ <div class="ori-title">🔄 Girar / Invertir pieza</div>
+ <div class="status" id="oriLinkStatus"></div>
+ <button class="btn mini wide" type="button" id="oriToggleLink"></button>
+ <div class="ori-card" data-ori-card="mandrel">
+ <div class="ori-head"><b>Mandril</b><button class="btn mini" type="button" data-ori-reset="mandrel" title="Restablecer giro e inversión">↺ Restablecer</button></div>
+ <div class="grid2 ori-fields">
+   <label>Girar ángulo (°) <input id="mAngle" type="number" step="0.1" min="-180" max="180" value="0" /></label>
+   <label>Pivote <select id="mPivot"><option value="center">Centro</option><option value="origin">Z0 / X0</option></select></label>
+ </div>
+ <div class="ori-angles"><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="-5" aria-label="Girar Mandril -5 grados">−5°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="-1" aria-label="Girar Mandril -1 grados">−1°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="-0.1" aria-label="Girar Mandril -0.1 grados">−0.1°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="0.1" aria-label="Girar Mandril 0.1 grados">+0.1°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="1" aria-label="Girar Mandril 1 grados">+1°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="5" aria-label="Girar Mandril 5 grados">+5°</button></div>
+ <div class="grid2 ori-inverts">
+   <button class="btn mini" type="button" id="mInvZ" aria-pressed="false" title="Espejo horizontal: la cara del rin queda al otro lado">↔ Invertir Z</button>
+   <button class="btn mini" type="button" id="mInvX" aria-pressed="false" title="Espejo vertical: invertir arriba y abajo">↕ Invertir X/Ø</button>
+ </div>
+ <div class="grid2 ori-tools">
+   <button class="btn mini" type="button" data-ori-zero="mandrel">↺ 0°</button>
+   <button class="btn mini" type="button" id="mLevel" aria-pressed="false">📏 Enderezar con 2 puntos</button>
+ </div>
+ <div class="status" id="mOriStatus"></div>
+ </div>
+ <div class="ori-card" data-ori-card="preform">
+ <div class="ori-head"><b>Preforma / pieza</b><button class="btn mini" type="button" data-ori-reset="preform" title="Restablecer giro e inversión">↺ Restablecer</button></div>
+ <div class="grid2 ori-fields">
+   <label>Girar ángulo (°) <input id="pAngle" type="number" step="0.1" min="-180" max="180" value="0" /></label>
+   <label>Pivote <select id="pPivot"><option value="center">Centro</option><option value="origin">Z0 / X0</option></select></label>
+ </div>
+ <div class="ori-angles"><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="-5" aria-label="Girar Preforma / pieza -5 grados">−5°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="-1" aria-label="Girar Preforma / pieza -1 grados">−1°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="-0.1" aria-label="Girar Preforma / pieza -0.1 grados">−0.1°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="0.1" aria-label="Girar Preforma / pieza 0.1 grados">+0.1°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="1" aria-label="Girar Preforma / pieza 1 grados">+1°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="5" aria-label="Girar Preforma / pieza 5 grados">+5°</button></div>
+ <div class="grid2 ori-inverts">
+   <button class="btn mini" type="button" id="pInvZ" aria-pressed="false" title="Espejo horizontal: la cara del rin queda al otro lado">↔ Invertir Z</button>
+   <button class="btn mini" type="button" id="pInvX" aria-pressed="false" title="Espejo vertical: invertir arriba y abajo">↕ Invertir X/Ø</button>
+ </div>
+ <div class="grid2 ori-tools">
+   <button class="btn mini" type="button" data-ori-zero="preform">↺ 0°</button>
+   <button class="btn mini" type="button" id="pLevel" aria-pressed="false">📏 Enderezar con 2 puntos</button>
+ </div>
+ <div class="status" id="pOriStatus"></div>
+ </div>
+ <p class="hint">Ángulo positivo: contra reloj. Invertir conserva la posición de la figura. No cambia el programa NC.</p>
+ <button class="btn mini wide" type="button" id="oriResetAll">↺ Restablecer giro e inversión de ambos</button>
+ </div>
           <div class="status" id="stAcomodo">Coloca el mandril bajo la trayectoria (descontando el radio de nariz de cada herramienta) y asienta la preforma sobre el mandril. No cambia el programa NC.</div>
           <div class="ac-realdims" id="secRealDims" style="margin-top:8px;padding:8px;border:1px solid #334155;border-radius:8px">
             <div style="font-size:12px;font-weight:700;margin-bottom:4px">📐 Ajustar con medidas reales <span style="font-weight:400;opacity:.75">(no toca el NC)</span></div>

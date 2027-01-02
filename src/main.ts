@@ -2,6 +2,7 @@ import { IDENTITY_ADJUST, isIdentityAdjust, measureZR, applyDimAdjust, computeDi
 // Variforma Forge · interfaz principal (100% local).
 import "./style.css";
 import type { P2 } from "./core/geom";
+import { defaultOrientation, isOriented, pivotOf, mirrorCenter, orientPoint, unorientPoint, orientProfile, reversesWalls, roundAngle, levelCorrection, nearestOnProfiles, parseOrientation, type Orientation, type PivotKind } from "./core/orientation";
 import { simulateNc, type ToolTable, type NcProgramSim } from "./core/ncsim";
 import { DEFAULT_TOOLS, FALLBACK_TOOL, cloneTools, findTool, loadTools, normalizeTool, saveTools, toolLabel, resolveTool } from "./core/tools";
 import { HEAD_NAMES, fmtTime, headColor, splitHeads } from "./core/timeline";
@@ -113,6 +114,302 @@ function fillParamInputs() {
   set("pZStart", p.zStart); set("pLen", p.length); set("pT", p.thickness); set("pTf", p.frontThick);
 }
 
+
+// ---------- Girar / Invertir y persistencia del acomodo ----------
+type OriRole = "mandrel" | "preform";
+const ORI_ROLES: OriRole[] = ["mandrel", "preform"];
+const oriState: Record<OriRole, Orientation> = { mandrel: defaultOrientation(), preform: defaultOrientation() };
+const oriBase: { mandrel: P2[]; preOuter: P2[]; preInner: P2[] | undefined } = { mandrel: [], preOuter: [], preInner: undefined };
+const oriPrefix = (role: OriRole) => role === "mandrel" ? "m" : "p";
+const oriName = (role: OriRole) => role === "mandrel" ? "Mandril" : "Preforma / pieza";
+const oriGroups = (role: OriRole): (P2[] | undefined)[] => role === "mandrel" ? [oriBase.mandrel] : [oriBase.preOuter, oriBase.preInner];
+const oriFrames: Record<OriRole, { pivot: P2; mirror: P2 }> = {
+  mandrel: { pivot: { z: 0, r: 0 }, mirror: { z: 0, r: 0 } },
+  preform: { pivot: { z: 0, r: 0 }, mirror: { z: 0, r: 0 } },
+};
+function oriFrame(role: OriRole, groups = oriGroups(role)) {
+  const o = oriState[role];
+  return { pivot: pivotOf(o, groups), mirror: mirrorCenter(o, groups) };
+}
+function updateFrames() {
+  for (const role of ORI_ROLES) oriFrames[role] = oriFrame(role);
+}
+
+const AC_STORE = "variforma.forge.acomodo.v1";
+interface SavedAc {
+  dz: number; dx: number; flipZ: boolean; dxfY: "diameter" | "radius";
+  inner: boolean; ori: Orientation; dims: DimAdjust;
+}
+const acDirty: Record<OriRole, boolean> = { mandrel: false, preform: false };
+const acHashes = new WeakMap<object, string>();
+let acSuspend = true;
+let acSuspendLoad = false;
+let pendingAc: { role: OriRole; saved: SavedAc | null } | null = null;
+let acLastSaved = "";
+function acSrc(role: OriRole): Loaded { return role === "mandrel" ? state.mandrelSrc : state.preformSrc; }
+function acKey(role: OriRole, src: Loaded = acSrc(role)): string | null {
+  if (src.kind === "param" || !src.text) return null;
+  let h = acHashes.get(src);
+  if (!h) {
+    let a = 2166136261, b = 5381;
+    const t = src.text;
+    for (let i = 0; i < t.length; i++) {
+      const c = t.charCodeAt(i);
+      a = Math.imul(a ^ c, 16777619);
+      b = Math.imul(b, 33) ^ c;
+    }
+    h = src.kind + ":" + t.length + ":" + (a >>> 0).toString(36) + ":" + (b >>> 0).toString(36);
+    acHashes.set(src, h);
+  }
+  return role + ":" + h;
+}
+function readAcStore(): [string, SavedAc][] {
+  try {
+    const v = JSON.parse(localStorage.getItem(AC_STORE) || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function currentAc(role: OriRole): SavedAc {
+  const p = oriPrefix(role);
+  return {
+    dz: num(p + "Dz", 0), dx: num(p + "Dx", 0),
+    flipZ: $<HTMLInputElement>(p + "Flip").checked,
+    dxfY: $<HTMLSelectElement>(role === "mandrel" ? "dxfY" : "pDxfY").value === "radius" ? "radius" : "diameter",
+    inner: role === "mandrel" && $<HTMLInputElement>("mInner").checked,
+    ori: { ...oriState[role] },
+    dims: { ...(role === "mandrel" ? state.mandrelAdj : state.preformAdj) },
+  };
+}
+function saveAc() {
+  if (acSuspend || acSuspendLoad) return;
+  const pending: [string, SavedAc][] = [];
+  for (const role of ORI_ROLES) {
+    if (!acDirty[role]) continue;
+    const k = acKey(role);
+    if (k) pending.push([k, currentAc(role)]);
+  }
+  if (!pending.length) return;
+  const signature = JSON.stringify(pending);
+  if (signature === acLastSaved) return;
+  try {
+    let entries = readAcStore();
+    for (const e of pending) {
+      entries = entries.filter((x) => Array.isArray(x) && x[0] !== e[0]);
+      entries.push(e);
+    }
+    localStorage.setItem(AC_STORE, JSON.stringify(entries.slice(-40)));
+    acLastSaved = signature;
+  } catch { /* almacenamiento no disponible: se conserva el estado actual */ }
+}
+function findSavedAc(role: OriRole, src: Loaded): SavedAc | null {
+  const k = acKey(role, src);
+  if (!k) return null;
+  const e = readAcStore().find((x) => Array.isArray(x) && x[0] === k);
+  return e && e[1] && typeof e[1] === "object" ? e[1] : null;
+}
+function restoreAc(role: OriRole, s: SavedAc) {
+  const p = oriPrefix(role);
+  if (Number.isFinite(s.dz)) $<HTMLInputElement>(p + "Dz").value = String(s.dz);
+  if (Number.isFinite(s.dx)) setDx(p + "Dx", s.dx);
+  $<HTMLInputElement>(p + "Flip").checked = !!s.flipZ;
+  $<HTMLSelectElement>(role === "mandrel" ? "dxfY" : "pDxfY").value = s.dxfY === "radius" ? "radius" : "diameter";
+  if (role === "mandrel" && !$("mInnerWrap").hidden) $<HTMLInputElement>("mInner").checked = !!s.inner;
+  oriState[role] = parseOrientation(s.ori);
+  const d = s.dims;
+  if (d && [d.scaleZ, d.scaleR, d.shiftR, d.anchorZ].every((v) => typeof v === "number" && Number.isFinite(v))) {
+    const copy = { scaleZ: d.scaleZ, scaleR: d.scaleR, shiftR: d.shiftR, anchorZ: d.anchorZ };
+    if (role === "mandrel") state.mandrelAdj = copy; else state.preformAdj = copy;
+  }
+  if (role === "preform") state.preformManual = true;
+  acDirty[role] = true;
+}
+function markAcDirty(role?: OriRole) {
+  if (role) acDirty[role] = true;
+  else { acDirty.mandrel = true; acDirty.preform = true; }
+}
+
+function syncOrientationUI() {
+  if (!document.getElementById("secOrientation")) return;
+  for (const role of ORI_ROLES) {
+    const p = oriPrefix(role), o = oriState[role];
+    $<HTMLInputElement>(p + "Angle").value = String(o.angle);
+    $<HTMLSelectElement>(p + "Pivot").value = o.pivot;
+    for (const [id, on, label] of [
+      [p + "InvZ", o.invZ, "↔ Invertir Z"],
+      [p + "InvX", o.invX, "↕ Invertir X/Ø"],
+    ] as const) {
+      const b = $(id); b.classList.toggle("active", on); b.setAttribute("aria-pressed", String(on));
+      b.textContent = label + (on ? " ✓" : "");
+    }
+    const f = oriFrames[role];
+    const pts = role === "mandrel" ? state.mandrel : state.preOuter.concat(state.preInner || []);
+    const below = isOriented(o) && pts.some((q) => q.r < -1e-6);
+    setStatus(p + "OriStatus",
+      "Ángulo " + signed(o.angle) + "° · pivote Z " + f.pivot.z.toFixed(2) + " / Ø " + (2 * f.pivot.r).toFixed(2) +
+      (below ? " · ⚠ Parte del perfil quedó debajo del eje X0." : ""), below);
+
+    const dx = num(p + "Dx", 0);
+    const q = $<HTMLInputElement>("q" + p + "Dx");
+    if (document.activeElement !== q) q.value = $<HTMLInputElement>(p + "Dx").value;
+    $("q" + p + "DxText").textContent = "ΔØ " + signed(dx) + " mm · radio " + signed(dx / 2) + " mm";
+  }
+  const linked = acLink();
+  $("oriLinkStatus").textContent = linked
+    ? "🔗 Ahora se giran e invierten mandril y preforma juntos. Para ajustar uno solo, sepáralos."
+    : "Ajuste independiente: cada perfil se gira e invierte por separado.";
+  $("oriToggleLink").textContent = linked ? "Ajustar cada perfil por separado" : "🔗 Volver a mover juntos";
+}
+
+let preserveOriView = false;
+function applyOrientationChange() {
+  markAcDirtyFromTargets();
+  state.preformManual = true;
+  preserveOriView = true;
+  try {
+    recompute(true);
+    if (!state.nc) { buildMandrel(); buildPreform(); syncOrientationUI(); }
+  } finally { preserveOriView = false; }
+}
+let oriTargets: OriRole[] = [];
+function markAcDirtyFromTargets() { for (const r of oriTargets) markAcDirty(r); saveAc(); }
+function targetsFor(role: OriRole): OriRole[] { return acLink() ? ["mandrel", "preform"] : [role]; }
+function changeOri(role: OriRole, fn: (o: Orientation, r: OriRole) => void, targets = targetsFor(role)) {
+  for (const r of targets) fn(oriState[r], r);
+  oriTargets = targets;
+  applyOrientationChange();
+}
+
+function bindOrientation() {
+  const link = $<HTMLInputElement>("acLink");
+  link.addEventListener("change", () => syncOrientationUI());
+  $("oriToggleLink").onclick = () => {
+    link.checked = !link.checked;
+    link.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  for (const role of ORI_ROLES) {
+    const p = oriPrefix(role);
+    const input = $<HTMLInputElement>(p + "Angle");
+    input.addEventListener("change", () => {
+      const v = parseFloat(input.value.replace(",", "."));
+      if (!Number.isFinite(v) || v < -180 || v > 180) {
+        toast("Escribe un ángulo entre −180° y 180°.");
+        input.value = String(oriState[role].angle);
+        return;
+      }
+      const d = roundAngle(v) - oriState[role].angle;
+      if (Math.abs(d) < 1e-12) { input.value = String(oriState[role].angle); return; }
+      changeOri(role, (o) => { o.angle = roundAngle(o.angle + d); });
+    });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
+    $<HTMLSelectElement>(p + "Pivot").onchange = () => {
+      const v: PivotKind = $<HTMLSelectElement>(p + "Pivot").value === "origin" ? "origin" : "center";
+      changeOri(role, (o) => { o.pivot = v; });
+    };
+    $(p + "InvZ").onclick = () => changeOri(role, (o) => { o.invZ = !o.invZ; o.angle = roundAngle(-o.angle); });
+    $(p + "InvX").onclick = () => changeOri(role, (o) => { o.invX = !o.invX; o.angle = roundAngle(-o.angle); });
+    $(p + "Level").onclick = () => {
+      if (acMode && acMode.kind === "level" && levelRole !== role) stopAcMode();
+      levelRole = role;
+      startAcMode("level");
+      if (acMode && $("pane2d").clientWidth < 10) {
+        document.querySelector<HTMLButtonElement>('.tab[data-view="2d"]')?.click();
+      } else if (acMode && window.matchMedia("(max-width: 900px)").matches && $("views").dataset.view !== "2d") {
+        document.querySelector<HTMLButtonElement>('.tab[data-view="2d"]')?.click();
+      }
+    };
+    const canonical = $<HTMLInputElement>(p + "Dx");
+    const quick = $<HTMLInputElement>("q" + p + "Dx");
+    quick.addEventListener("input", () => {
+      if (quick.value.trim() === "" || !Number.isFinite(parseFloat(quick.value))) return;
+      canonical.value = quick.value;
+      canonical.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    quick.addEventListener("change", () => {
+      if (quick.value.trim() === "" || !Number.isFinite(parseFloat(quick.value))) quick.value = canonical.value || "0";
+      else if (parseFloat(quick.value) !== num(p + "Dx", 0)) {
+        canonical.value = quick.value;
+        canonical.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      canonical.dispatchEvent(new Event("change", { bubbles: true }));
+      quick.value = canonical.value;
+      syncOrientationUI();
+    });
+  }
+  document.querySelectorAll<HTMLButtonElement>("[data-ori-d]").forEach((b) => {
+    b.onclick = () => {
+      const role = b.dataset.oriRole as OriRole;
+      const d = parseFloat(b.dataset.oriD!);
+      changeOri(role, (o) => { o.angle = roundAngle(o.angle + d); });
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-ori-zero]").forEach((b) => {
+    b.onclick = () => changeOri(b.dataset.oriZero as OriRole, (o) => { o.angle = 0; });
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-ori-reset]").forEach((b) => {
+    b.onclick = () => {
+      if (acMode?.kind === "level") stopAcMode();
+      const targets = targetsFor(b.dataset.oriReset as OriRole);
+      for (const r of targets) oriState[r] = defaultOrientation();
+      oriTargets = targets;
+      applyOrientationChange();
+      toast("Giro e inversión restablecidos: " + targets.map(oriName).join(" y ") + ".");
+    };
+  });
+  $("oriResetAll").onclick = () => {
+    if (acMode?.kind === "level") stopAcMode();
+    oriState.mandrel = defaultOrientation(); oriState.preform = defaultOrientation();
+    oriTargets = ["mandrel", "preform"];
+    applyOrientationChange();
+    toast("Mandril y preforma: giro e inversión restablecidos.");
+  };
+  document.querySelectorAll<HTMLButtonElement>("[data-dx-zero]").forEach((b) => {
+    b.onclick = () => {
+      const role = b.dataset.dxZero as OriRole;
+      setDx(oriPrefix(role) + "Dx", 0);
+      markAcDirty(role);
+      preserveOriView = true;
+      try { recompute(true); } finally { preserveOriView = false; }
+    };
+  });
+
+  // Guardar también los demás ajustes cuando el usuario los cambia.
+  const track = (e: Event) => {
+    const el = e.target as HTMLElement | null;
+    if (!el || !(el instanceof Element)) return;
+    if (el.matches('input[type="file"]')) return;
+    const relevant = el.closest(".align-box, #secAcomodo, #mInnerWrap");
+    if (relevant) {
+      if (el.id === "acLink" || el.id === "acTarget" || el.id === "oriToggleLink" || el.id === "fDimPiece") return;
+      markAcDirty();
+    }
+  };
+  for (const type of ["input", "change", "click"]) document.addEventListener(type, track, true);
+  $("c2d").addEventListener("pointerdown", () => {
+    if (acMode && (acMode.kind === "drag" || acMode.kind === "two")) markAcDirty();
+  }, true);
+}
+
+function snapLevel(w: P2): P2 {
+  const groups = levelRole === "mandrel" ? [state.mandrel] : [state.preOuter, state.preInner];
+  const n = nearestOnProfiles(w, groups);
+  return n.d * view2d.scalePx() <= 40 ? n.p : { z: w.z, r: w.r };
+}
+function finishLevel(a: P2, b: P2): boolean {
+  const c = levelCorrection(a, b);
+  if (!c) { toast("Los dos puntos están demasiado juntos. Toca otro punto."); return false; }
+  const role = levelRole;
+  stopAcMode();
+  changeOri(role, (o) => { o.angle = roundAngle(o.angle + c.delta); });
+  const msg = oriName(role) + " enderezado " + (c.vertical ? "en vertical" : "a nivel horizontal") + ": corrección " + signed(c.delta) + "°.";
+  setAcStatus(msg); toast(msg);
+  if (window.matchMedia("(max-width: 900px)").matches) {
+    $("side").classList.add("open"); $("backdrop").classList.add("show");
+  }
+  return true;
+}
+
+
+let levelRole: OriRole = "preform";
 function buildMandrel() {
   const a = align();
   try {
@@ -128,10 +425,17 @@ function buildMandrel() {
     }
     if (state.mandrel.length < 2) throw new Error("Perfil de mandril vacío.");
     state.mandrel = applyDimAdjust(state.mandrel, state.mandrelAdj);
+    oriBase.mandrel = state.mandrel;
+    if (isOriented(oriState.mandrel)) {
+      updateFrames();
+      const f = oriFrames.mandrel;
+      state.mandrel = orientProfile(state.mandrel, oriState.mandrel, f.pivot, f.mirror);
+    } else oriFrames.mandrel = oriFrame("mandrel");
     setStatus("stMandrel", state.mandrelSrc.name + " · Z " + state.mandrel[0].z.toFixed(1) + " → " + state.mandrel[state.mandrel.length - 1].z.toFixed(1) + " mm");
   } catch (e) {
     setStatus("stMandrel", "Error: " + (e instanceof Error ? e.message : String(e)) + " · se usa paramétrico", true);
     state.mandrel = mandrelParametric(state.mandrelParam);
+    oriBase.mandrel = state.mandrel;
   }
   showDiameter("mandrel", state.mandrel);
   updateForgeDimsUI();
@@ -156,12 +460,23 @@ function buildPreform() {
       state.preOuter = applyDimAdjust(outer, state.preformAdj);
       state.preInner = inner ? applyDimAdjust(inner, state.preformAdj) : undefined;
     }
+    oriBase.preOuter = state.preOuter; oriBase.preInner = state.preInner;
+    oriFrames.preform = oriFrame("preform");
+    const o = oriState.preform;
+    if (isOriented(o)) {
+      const f = oriFrames.preform;
+      const outer = orientProfile(state.preOuter, o, f.pivot, f.mirror);
+      const inner = state.preInner ? orientProfile(state.preInner, o, f.pivot, f.mirror) : undefined;
+      if (inner && inner.length && reversesWalls(o)) { state.preOuter = inner; state.preInner = outer; }
+      else { state.preOuter = outer; state.preInner = inner; }
+    }
     const z0 = state.preOuter[0].z, z1 = state.preOuter[state.preOuter.length - 1].z;
     setStatus("stPreform", state.preformSrc.name + " · Z " + z0.toFixed(1) + " → " + z1.toFixed(1) + " mm · largo " + (z1 - z0).toFixed(1) + " mm");
   } catch (e) {
     setStatus("stPreform", "Error: " + (e instanceof Error ? e.message : String(e)) + " · se usa paramétrica", true);
     const r = preformParametric(state.preformParam, state.mandrel);
     state.preOuter = r.outer; state.preInner = r.inner;
+    oriBase.preOuter = state.preOuter; oriBase.preInner = state.preInner;
   }
   showDiameter("preform", state.preOuter, state.preInner);
   updateForgeDimsUI();
@@ -188,6 +503,13 @@ function autoSeatPreform() {
     const msg = "No se pudo auto-asentar: " + (e instanceof Error ? e.message : String(e));
     setStatus("stRadialP", msg, true); toast(msg);
     return;
+  }
+  if (isOriented(oriState.preform)) {
+    const o = oriState.preform, f = oriFrame("preform", [outer, inner]);
+    const a0 = outer, b0 = inner;
+    outer = orientProfile(a0, o, f.pivot, f.mirror);
+    inner = b0 ? orientProfile(b0, o, f.pivot, f.mirror) : undefined;
+    if (inner && inner.length && reversesWalls(o)) { const t = outer; outer = inner; inner = t; }
   }
   const open = !inner || inner.length < 2;
   let contact = open ? outer.map((q) => ({ z: q.z, r: Math.max(0, q.r - state.preformParam.thickness) })) : inner!;
@@ -395,6 +717,7 @@ const lastRadial = { m: 0, p: 0 };
 const acLast = { m: 0, p: 0 };
 
 function recompute(keepProgress = false) {
+  saveAc();
   lastRadial.m = num("mDx", 0); lastRadial.p = num("pDx", 0);
   acLast.m = num("mDz", 0); acLast.p = num("pDz", 0);
   if (!state.nc) return;
@@ -407,7 +730,7 @@ function recompute(keepProgress = false) {
       {
         mandrel: state.mandrel, preformOuter: state.preOuter, preformInner: state.preInner, nc: state.nc,
         dual: state.heads === 2, nc2: state.heads === 2 ? state.nc2 : null, enabledPasses2: state.enabled2,
-        radialAdjusted: num("pDx", 0) !== 0 || num("mDx", 0) !== 0 || (state.preformSrc.kind === "dxf" && $<HTMLSelectElement>("pDxfY").value === "radius"), realPreform: state.preformSrc.kind !== "param", dxfPreform: state.preformSrc.kind === "dxf",
+        radialAdjusted: isOriented(oriState.preform) || isOriented(oriState.mandrel) || num("pDx", 0) !== 0 || num("mDx", 0) !== 0 || (state.preformSrc.kind === "dxf" && $<HTMLSelectElement>("pDxfY").value === "radius"), realPreform: state.preformSrc.kind !== "param", dxfPreform: state.preformSrc.kind === "dxf",
         tailstock: {
           active: $<HTMLInputElement>("tsActive").checked,
           z: $<HTMLInputElement>("tsAutoZ").checked ? null : num("tsZ", NaN),
@@ -456,7 +779,9 @@ function recompute(keepProgress = false) {
   const changed = fk !== state.fitKey;
   state.fitKey = fk;
   draw();
-  if (changed) refitViews();
+  syncOrientationUI();
+  saveAc();
+  if (changed && !preserveOriView) refitViews();
 }
 
 function renderPassButtons() {
@@ -678,6 +1003,12 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
       } else {
         if (k === "nc") throw new Error("Formato no reconocido: usa .STP, .STEP o .DXF");
         const loaded: Loaded = { kind: k, text, name: f.name };
+        saveAc();
+        if (acMode?.kind === "level") stopAcMode();
+        acSuspendLoad = true;
+        pendingAc = { role, saved: findSavedAc(role, loaded) };
+        oriState[role] = defaultOrientation();
+        acDirty[role] = false;
         if (role === "mandrel") {
           state.mandrelSrc = loaded;
           resetRadial("mandrel");
@@ -700,11 +1031,21 @@ function bindFile(id: string, role: "mandrel" | "preform" | "nc") {
       if (role !== "nc" || state.preformSrc.kind !== "param") {
         if (state.preformSrc.kind !== "param" && !state.preformManual) autoAlignPreform(false);
       }
+      if (pendingAc && pendingAc.saved) {
+        restoreAc(pendingAc.role, pendingAc.saved);
+        toast("Acomodo guardado recuperado: " + oriName(pendingAc.role) + ".");
+      }
+      pendingAc = null;
+      acSuspendLoad = false;
+      acSuspend = false;
       recompute();
       refitViews();
       updateAcomodoUI();
       if (role !== "nc") { const d = diagnoseAcomodo(); if (d.issues.length) toast("Detectado: " + d.issues.join(" · ") + ". Usa «✨ Corregir y acomodar»."); }
     } catch (e) {
+      pendingAc = null;
+      acSuspendLoad = false;
+      acSuspend = false;
       setStatus(role === "mandrel" ? "stMandrel" : role === "preform" ? "stPreform" : "stNc", "Error: " + (e instanceof Error ? e.message : String(e)), true);
     }
     inp.value = "";
@@ -719,6 +1060,9 @@ function updateRemoveButtons() {
 }
 
 function removeMandrel() {
+  saveAc();
+  oriState.mandrel = defaultOrientation(); acDirty.mandrel = false;
+  if (acMode?.kind === "level") stopAcMode();
   resetRadial("mandrel");
   state.mandrelSrc = { kind: "param", name: "Paramétrico" };
   setDz("mDz", 0); $<HTMLInputElement>("mFlip").checked = false;
@@ -731,6 +1075,9 @@ function removeMandrel() {
   toast("Mandril quitado: se usa el mandril paramétrico.");
 }
 function removePreform() {
+  saveAc();
+  oriState.preform = defaultOrientation(); acDirty.preform = false;
+  if (acMode?.kind === "level") stopAcMode();
   resetRadial("preform");
   $<HTMLSelectElement>("pDxfY").value = "diameter";
   state.preformSrc = { kind: "param", name: "Paramétrica" };
@@ -807,6 +1154,10 @@ function removeNc() {
 }
 
 function loadDemo(heads: 1 | 2 = 1) {
+  saveAc();
+  oriState.mandrel = defaultOrientation(); oriState.preform = defaultOrientation();
+  acDirty.mandrel = false; acDirty.preform = false;
+  if (acMode?.kind === "level") stopAcMode();
   setHeads(heads, false);
   state.nc2Text = ""; state.nc2Name = ""; state.nc2Loaded = false;
   if (heads === 2) setDemo2();
@@ -1072,7 +1423,7 @@ function acNudge(target: AcTarget, dz: number, dx: number) {
   updateAcHud();
 }
 
-let acMode: null | { kind: "drag" | "two" | "measure"; step: 1 | 2; p1: { z: number; r: number } | null; lockX: boolean; includeX: boolean } = null;
+let acMode: null | { kind: "drag" | "two" | "measure" | "level"; step: 1 | 2; p1: { z: number; r: number } | null; lockX: boolean; includeX: boolean } = null;
 let acHud: HTMLElement | null = null;
 function ensureAcHud() {
   if (acHud) return acHud;
@@ -1091,25 +1442,31 @@ function updateAcHud() {
   const title = acHud.querySelector(".ac-hud-title");
   if (!title) return;
   if (acMode.kind === "drag") title.textContent = "✋ Arrastra para mover: " + acTargetLabel() + " · Mandril ΔZ " + num("mDz", 0).toFixed(2) + " · Preforma ΔZ " + num("pDz", 0).toFixed(2);
+  else if (acMode.kind === "level") title.textContent = "📏 Enderezar " + oriName(levelRole) + " " + acMode.step + "/2: " +
+    (acMode.step === 1 ? "toca el primer punto de una cara recta" : "toca el segundo punto de la misma cara") + " · arrastra para mover la vista o pellizca para zoom";
   else if (acMode.kind === "measure") title.textContent = acMode.step === 1 ? "📏 Medir 1/2: toca el primer extremo de la cota en la pieza" : "📏 Medir 2/2: toca el segundo extremo de la cota en la pieza";
   else title.textContent = acMode.step === 1 ? "📍 Paso 1/2: toca un punto de referencia en la pieza" : "📍 Paso 2/2: ahora toca dónde debe quedar en la trayectoria";
 }
 function stopAcMode() {
+  if (acMode && acMode.kind !== "drag") lastTapModeEnd = Date.now();
   acMode = null;
   const c = $("c2d"); c.classList.remove("ac-drag", "ac-tap");
-  if (acHud) acHud.hidden = true;
-  for (const id of ["btnAcDrag", "btnAcTwo", "btnFDimTwo"]) { $(id).classList.remove("active"); $(id).setAttribute("aria-pressed", "false"); }
+  if (acHud) { acHud.hidden = true; acHud.classList.remove("ac-hud-level"); }
+  if (view2d.levelMarker) { view2d.levelMarker = null; view2d.draw(); }
+  for (const id of ["btnAcDrag", "btnAcTwo", "btnFDimTwo", "mLevel", "pLevel"]) { $(id).classList.remove("active"); $(id).setAttribute("aria-pressed", "false"); }
 }
-function showAcHud(kind: "drag" | "two" | "measure") {
+function showAcHud(kind: "drag" | "two" | "measure" | "level") {
   const hud = ensureAcHud();
   hud.innerHTML = '<div class="ac-hud-title"></div><div class="ac-hud-btns">' +
-    (kind === "drag" ? '<label class="chk"><input type="checkbox" id="acHudLockX" /> Solo Z (bloquear X)</label>' : '<label class="chk"><input type="checkbox" id="acHudIncX" /> También mover X</label>') +
-    '<button type="button" class="btn mini" id="acHudFlipZ">↔ Voltear Z</button>' +
+    (kind === "level" ? "" : kind === "drag" ? '<label class="chk"><input type="checkbox" id="acHudLockX" /> Solo Z (bloquear X)</label>' : '<label class="chk"><input type="checkbox" id="acHudIncX" /> También mover X</label>') +
+    (kind === "level" ? "" : '<button type="button" class="btn mini" id="acHudFlipZ">↔ Voltear Z</button>') +
     '<button type="button" class="btn mini done" id="acHudDone">' + (kind === "drag" ? "✓ Listo" : "Cancelar") + "</button></div>";
   hud.hidden = false;
   const lock = hud.querySelector<HTMLInputElement>("#acHudLockX"); if (lock) lock.onchange = () => { if (acMode) acMode.lockX = lock.checked; };
   const inc = hud.querySelector<HTMLInputElement>("#acHudIncX"); if (inc) inc.onchange = () => { if (acMode) acMode.includeX = inc.checked; };
-  hud.querySelector<HTMLButtonElement>("#acHudFlipZ")!.onclick = () => {
+  hud.classList.toggle("ac-hud-level", kind === "level");
+  const flipBtn = hud.querySelector<HTMLButtonElement>("#acHudFlipZ");
+  if (flipBtn) flipBtn.onclick = () => {
     const t = acTarget(); const both = t === "both" || acLink();
     if (both || t === "mandrel") $<HTMLInputElement>("mFlip").checked = !$<HTMLInputElement>("mFlip").checked;
     if (both || t === "preform") { $<HTMLInputElement>("pFlip").checked = !$<HTMLInputElement>("pFlip").checked; state.preformManual = true; }
@@ -1118,12 +1475,12 @@ function showAcHud(kind: "drag" | "two" | "measure") {
   hud.querySelector<HTMLButtonElement>("#acHudDone")!.onclick = () => stopAcMode();
   updateAcHud();
 }
-function startAcMode(kind: "drag" | "two" | "measure") {
+function startAcMode(kind: "drag" | "two" | "measure" | "level") {
   if (acMode && acMode.kind === kind) { stopAcMode(); return; }
   stopAcMode();
   acMode = { kind, step: 1, p1: null, lockX: false, includeX: false };
   $("c2d").classList.add(kind === "drag" ? "ac-drag" : "ac-tap");
-  const b = $(kind === "drag" ? "btnAcDrag" : kind === "measure" ? "btnFDimTwo" : "btnAcTwo"); b.classList.add("active"); b.setAttribute("aria-pressed", "true");
+  const b = $(kind === "drag" ? "btnAcDrag" : kind === "measure" ? "btnFDimTwo" : kind === "level" ? oriPrefix(levelRole) + "Level" : "btnAcTwo"); b.classList.add("active"); b.setAttribute("aria-pressed", "true");
   if (window.matchMedia("(max-width: 900px)").matches) { $("side").classList.remove("open"); $("backdrop").classList.remove("show"); }
   if ($("pane2d").clientWidth < 10) toast("Cambia a la vista 2D para mover con el dedo.");
   showAcHud(kind);
@@ -1174,11 +1531,15 @@ function bindAcomodo() {
   $("btnFDimTwo").onclick = () => startAcMode("measure");
   $("btnFDimApply").onclick = () => {
     const role = dimPieceRole();
-    const cur = currentForgeDims(role);
+    const oriented = isOriented(oriState[role]);
+    const basePts = role === "mandrel" ? oriBase.mandrel : oriBase.preOuter.concat(oriBase.preInner || []);
+    const cur = oriented ? measureZR(basePts) : currentForgeDims(role);
+    const f = oriFrames[role];
+    const back = (q: P2): P2 => oriented ? unorientPoint(q, oriState[role], f.pivot, f.mirror) : q;
     const prev = role === "mandrel" ? state.mandrelAdj : state.preformAdj;
     const tTwo = parseMm($<HTMLInputElement>("fDimTwoMm").value);
     const axis = ($<HTMLSelectElement>("fDimAxis").value as "z" | "dia" | "both") || "z";
-    const twoPt = state.dimTwoPts.length === 2 && tTwo ? { a: state.dimTwoPts[0], b: state.dimTwoPts[1], realMm: tTwo, axis } : undefined;
+    const twoPt = state.dimTwoPts.length === 2 && tTwo ? { a: back(state.dimTwoPts[0]), b: back(state.dimTwoPts[1]), realMm: tTwo, axis } : undefined;
     const res = computeDimAdjust({
       prev, current: cur,
       targetLength: parseMm($<HTMLInputElement>("fDimL").value),
@@ -1212,37 +1573,69 @@ function bindAcomodo() {
   $("btnAcTwo").onclick = () => startAcMode("two");
   const cv = $<HTMLCanvasElement>("c2d");
   let dragPrev: { z: number; r: number } | null = null;
-  let tapDown: { x: number; y: number; moved: number } | null = null;
-  const ptrs = new Set<number>();
+  let tapDown: { id: number; x: number; y: number; moved: number } | null = null;
+  const ptrs = new Map<number, { x: number; y: number }>();
+  let multiTouch = false;
   cv.addEventListener("pointerdown", (e) => {
-    ptrs.add(e.pointerId);
-    if (!acMode) return;
-    if (ptrs.size > 1) { dragPrev = null; tapDown = null; return; }
-    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
-    try { cv.setPointerCapture(e.pointerId); } catch { /* */ }
-    if (acMode.kind === "drag") dragPrev = view2d.worldAt(e.clientX, e.clientY);
-    else tapDown = { x: e.clientX, y: e.clientY, moved: 0 };
+    if (e.isPrimary) { ptrs.clear(); multiTouch = false; dragPrev = null; tapDown = null; }
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (ptrs.size > 1) {
+      multiTouch = true;
+      tapDown = null;
+      if (acMode && acMode.kind === "drag") {
+        dragPrev = null;
+        view2d.beginNavigation([...ptrs.entries()].map(([id, p]) => ({ id, x: p.x, y: p.y })));
+      }
+      return;
+    }
+    if (!acMode || multiTouch) return;
+    if (acMode.kind === "drag") {
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      try { cv.setPointerCapture(e.pointerId); } catch { /* */ }
+      dragPrev = view2d.worldAt(e.clientX, e.clientY);
+    } else {
+      // Los modos de tocar dejan pasar el arrastre y el pellizco a la vista 2D.
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      tapDown = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0 };
+    }
   }, true);
   cv.addEventListener("pointermove", (e) => {
+    if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (!acMode) return;
-    if (acMode.kind === "drag" && dragPrev) {
+    if (acMode.kind === "drag" && dragPrev && !multiTouch) {
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
       const w = view2d.worldAt(e.clientX, e.clientY); if (!w) return;
       const dz = w.z - dragPrev.z, dr = acMode.lockX ? 0 : w.r - dragPrev.r;
       dragPrev = w;
       acNudge(acTarget(), dz, 2 * dr);
-    } else if ((acMode.kind === "two" || acMode.kind === "measure") && tapDown) {
+    } else if (acMode.kind !== "drag" && tapDown && tapDown.id === e.pointerId) {
       tapDown.moved = Math.max(tapDown.moved, Math.hypot(e.clientX - tapDown.x, e.clientY - tapDown.y));
     }
   }, true);
   const up = (e: PointerEvent) => {
     ptrs.delete(e.pointerId);
-    if (!acMode) return;
-    if (acMode.kind === "drag") { if (dragPrev) { e.stopPropagation(); e.stopImmediatePropagation(); } dragPrev = null; return; }
-    const t = tapDown; tapDown = null;
-    if (!t || t.moved >= 10) return;
-    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    if (!acMode) { tapDown = null; return; }
+    if (acMode.kind === "drag") {
+      if (dragPrev) { e.stopPropagation(); e.stopImmediatePropagation(); }
+      dragPrev = null;
+      return;
+    }
+    const t = tapDown;
+    if (!t || t.id !== e.pointerId) return;
+    tapDown = null;
+    if (multiTouch || Math.max(t.moved, Math.hypot(e.clientX - t.x, e.clientY - t.y)) >= 10) return;
+    // No detener pointerup: la vista 2D debe liberar su propio puntero.
     const w = view2d.worldAt(e.clientX, e.clientY); if (!w) return;
+    if (acMode.kind === "level") {
+      const q = snapLevel(w);
+      if (acMode.step === 1) {
+        acMode.p1 = q; acMode.step = 2;
+        view2d.levelMarker = q; view2d.draw();
+        updateAcHud(); return;
+      }
+      finishLevel(acMode.p1!, q);
+      return;
+    }
     if (acMode.step === 1) { acMode.p1 = w; acMode.step = 2; if (acMode.kind === "measure") { state.dimTwoPts = [w]; updateForgeDimsUI(); } updateAcHud(); return; }
     const p1 = acMode.p1!;
     if (acMode.kind === "measure") {
@@ -1260,8 +1653,13 @@ function bindAcomodo() {
   };
   cv.addEventListener("pointerup", up, true);
   cv.addEventListener("pointercancel", (e) => { ptrs.delete(e.pointerId); dragPrev = null; tapDown = null; }, true);
+  cv.addEventListener("dblclick", (e) => {
+    if (acMode || Date.now() - lastTapModeEnd < 500) { e.stopPropagation(); e.stopImmediatePropagation(); }
+  }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && acMode) stopAcMode(); });
 }
 
+let lastTapModeEnd = 0;
 function bindUI() {
   $("btnDemo").onclick = () => loadDemo(1);
   $("btnDemo2").onclick = () => loadDemo(2);
@@ -1414,12 +1812,16 @@ function bindUI() {
   $("btnAutoMandrel").onclick = () => autoAlignMandrel();
   $("btnMandrelParam").onclick = () => {
     state.mandrelParam = { zBase: num("mZBase"), length: num("mLen", 250), dBase: num("mDBase", 452), dNose: num("mDNose", 438), lipD: num("mLipD"), lipLen: num("mLipLen") };
+    saveAc();
+    oriState.mandrel = defaultOrientation(); acDirty.mandrel = false;
     state.mandrelSrc = { kind: "param", name: "Paramétrico" };
     resetRadial("mandrel");
     recompute();
   };
   $("btnPreformParam").onclick = () => {
     state.preformParam = { zStart: num("pZStart"), length: num("pLen", 118), thickness: num("pT", 15), frontThick: num("pTf", 15) };
+    saveAc();
+    oriState.preform = defaultOrientation(); acDirty.preform = false;
     state.preformSrc = { kind: "param", name: "Paramétrica" };
     resetRadial("preform");
     recompute();
@@ -1430,6 +1832,7 @@ function bindUI() {
   for (const id of ["tsActive", "tsAutoZ", "tsAutoD", "tsSide"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
   for (const id of ["tsZ", "tsD", "tsT"]) $(id).addEventListener("change", () => { recompute(true); refitViews(); });
   bindAcomodo();
+  bindOrientation();
   bindFile("fileMandrel", "mandrel");
   bindFile("filePreform", "preform");
   bindFile("fileNc", "nc");
@@ -1460,6 +1863,15 @@ function bindUI() {
 (window as any).__forge = {
   get state() { return state; },
   setFrame, recompute,
+  orientationInfo() {
+    return {
+      orientations: JSON.parse(JSON.stringify(oriState)),
+      base: oriBase, frames: oriFrames,
+      mode: acMode ? { kind: acMode.kind, step: acMode.step } : null,
+      view: { zoom: view2d.zoom, panX: view2d.panX, panY: view2d.panY },
+    };
+  },
+  screenOf(z: number, r: number) { return view2d.screenOf(z, r); },
   geometry() {
     return { view2d: view2d.geometryInfo(), view3d: view3d.geometryInfo() };
   },
@@ -1482,4 +1894,5 @@ function bindUI() {
 bindUI();
 renderAlloy();
 loadDemo();
+acSuspend = false;
 requestAnimationFrame(tick);
