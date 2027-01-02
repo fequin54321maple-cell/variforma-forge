@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="description" content="Variforma Forge: simulador visual local de flow forming de rines." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Ccircle cx='32' cy='34' r='20' fill='none' stroke='%23f97316' stroke-width='6'/%3E%3Ccircle cx='32' cy='12' r='7' fill='%23e2e8f0'/%3E%3C/svg%3E" />
+  <title>Variforma Forge · Simulador de flow forming</title>
+  <script type="module" crossorigin src="/variforma-forge/assets/index-6IbsHQiJ.js"></script>
+  <link rel="stylesheet" crossorigin href="/variforma-forge/assets/index-CE0tbutg.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <button id="btnMenu" class="btn icon" title="Panel de parámetros" aria-label="Panel">☰</button>
+      <div class="brand"><span class="logo">◉</span><b>Variforma Forge</b><span class="sub">Simulador visual de flow forming</span></div>
+      <div class="tabs" role="tablist">
+        <button class="btn tab active" data-view="split">2D + 3D</button>
+        <button class="btn tab" data-view="2d">Solo 2D</button>
+        <button class="btn tab" data-view="3d">Solo 3D</button>
+      </div>
+      <div class="spacer"></div>
+      <button id="btnLight" class="btn">📄 Plano claro CAD</button>
+      <div class="export">
+        <button id="btnPng" class="btn">🖼 Exportar PNG</button>
+        <button id="btnCsv" class="btn">📊 Exportar CSV</button>
+        <button id="btnDxf" class="btn">📐 Exportar DXF 1:1</button>
+      </div>
+    </header>
+    <div id="main">
+      <aside id="side">
+        <div class="side-head"><b>Parámetros</b><button id="btnCloseSide" class="btn icon" aria-label="Cerrar">✕</button></div>
+        <section>
+          <button id="btnDemo" class="btn primary wide">📋 Cargar demo</button>
+          <button id="btnDemo2" class="btn wide demo2" type="button">📋 Cargar demo 2 cabezas</button>
+          <p class="hint">Demo sintética: mandril + preforma + NC (datos inventados).</p>
+        </section>
+        <section>
+          <h3>Modo de máquina</h3>
+          <div class="seg">
+            <button class="btn seg-btn active" data-heads="1">1 cabeza</button>
+            <button class="btn seg-btn" data-heads="2">2 cabezas</button>
+          </div>
+        </section>
+        <section id="secAcomodo" class="acomodo">
+          <h3>Acomodo rápido (Mandril y Preforma)</h3>
+          <div class="acomodo-alert" id="acAlert" hidden><span id="acAlertTxt"></span><button class="btn mini primary" type="button" id="btnAcFix">✨ Corregir y acomodar</button></div>
+          <button class="btn primary wide" type="button" id="btnAcAuto">✨ Acomodar automático</button>
+          <div class="ac-row">
+            <button class="btn mini" type="button" id="btnAcDrag" aria-pressed="false">✋ Mover con el dedo</button>
+            <button class="btn mini" type="button" id="btnAcTwo" aria-pressed="false">📍 Tocar pieza → trayectoria</button>
+          </div>
+          <div class="ac-row">
+            <label class="chk"><input id="acLink" type="checkbox" checked /> 🔗 Mover mandril y preforma juntos</label>
+          </div>
+          <div class="ac-row">
+            <label>Mover <select id="acTarget"><option value="both">Mandril + preforma</option><option value="mandrel">Solo mandril</option><option value="preform">Solo preforma</option></select></label>
+          </div>
+<div class="ori-block" id="secQuickDx">
+ <div class="ori-title">↕ Desplazar en X (ΔX / ΔØ)</div>
+ <div class="ori-card">
+ <div class="ori-head"><label class="ori-dx-label" for="qmDx">Mandril · ΔX / ΔØ (mm)</label><input id="qmDx" type="number" step="0.5" value="0" inputmode="decimal" aria-label="Mandril ΔX / ΔØ" /></div>
+ <div class="ori-dx-buttons">
+ <button class="btn mini" type="button" data-nudge="mDx" data-d="-10" aria-label="Mandril: reducir ΔX 10 mm">−10</button><button class="btn mini" type="button" data-nudge="mDx" data-d="-1" aria-label="Mandril: reducir ΔX 1 mm">−1</button><button class="btn mini" type="button" data-nudge="mDx" data-d="1" aria-label="Mandril: aumentar ΔX 1 mm">+1</button><button class="btn mini" type="button" data-nudge="mDx" data-d="10" aria-label="Mandril: aumentar ΔX 10 mm">+10</button>
+ <button class="btn mini" type="button" data-dx-zero="mandrel" title="Poner ΔX de Mandril en cero">↺ 0</button>
+ </div>
+ <div class="ori-dx-readout" id="qmDxText">ΔØ +0.00 mm · radio +0.00 mm</div>
+ </div>
+ <div class="ori-card">
+ <div class="ori-head"><label class="ori-dx-label" for="qpDx">Preforma / pieza · ΔX / ΔØ (mm)</label><input id="qpDx" type="number" step="0.5" value="0" inputmode="decimal" aria-label="Preforma / pieza ΔX / ΔØ" /></div>
+ <div class="ori-dx-buttons">
+ <button class="btn mini" type="button" data-nudge="pDx" data-d="-10" aria-label="Preforma / pieza: reducir ΔX 10 mm">−10</button><button class="btn mini" type="button" data-nudge="pDx" data-d="-1" aria-label="Preforma / pieza: reducir ΔX 1 mm">−1</button><button class="btn mini" type="button" data-nudge="pDx" data-d="1" aria-label="Preforma / pieza: aumentar ΔX 1 mm">+1</button><button class="btn mini" type="button" data-nudge="pDx" data-d="10" aria-label="Preforma / pieza: aumentar ΔX 10 mm">+10</button>
+ <button class="btn mini" type="button" data-dx-zero="preform" title="Poner ΔX de Preforma / pieza en cero">↺ 0</button>
+ </div>
+ <div class="ori-dx-readout" id="qpDxText">ΔØ +0.00 mm · radio +0.00 mm</div>
+ </div>
+ <p class="hint">X en diámetro. Positivo aleja del eje; negativo acerca. Radio = ΔX / 2.</p>
+ </div>
+ <div class="ori-block" id="secOrientation">
+ <div class="ori-title">🔄 Girar / Invertir pieza</div>
+ <div class="status" id="oriLinkStatus"></div>
+ <button class="btn mini wide" type="button" id="oriToggleLink"></button>
+ <div class="ori-card" data-ori-card="mandrel">
+ <div class="ori-head"><b>Mandril</b><button class="btn mini" type="button" data-ori-reset="mandrel" title="Restablecer giro e inversión">↺ Restablecer</button></div>
+ <div class="grid2 ori-fields">
+   <label>Girar ángulo (°) <input id="mAngle" type="number" step="0.1" min="-180" max="180" value="0" /></label>
+   <label>Pivote <select id="mPivot"><option value="center">Centro</option><option value="origin">Z0 / X0</option></select></label>
+ </div>
+ <div class="ori-angles"><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="-5" aria-label="Girar Mandril -5 grados">−5°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="-1" aria-label="Girar Mandril -1 grados">−1°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="-0.1" aria-label="Girar Mandril -0.1 grados">−0.1°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="0.1" aria-label="Girar Mandril 0.1 grados">+0.1°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="1" aria-label="Girar Mandril 1 grados">+1°</button><button class="btn mini" type="button" data-ori-role="mandrel" data-ori-d="5" aria-label="Girar Mandril 5 grados">+5°</button></div>
+ <div class="grid2 ori-inverts">
+   <button class="btn mini" type="button" id="mInvZ" aria-pressed="false" title="Espejo horizontal: la cara del rin queda al otro lado">↔ Invertir Z</button>
+   <button class="btn mini" type="button" id="mInvX" aria-pressed="false" title="Espejo vertical: invertir arriba y abajo">↕ Invertir X/Ø</button>
+ </div>
+ <div class="grid2 ori-tools">
+   <button class="btn mini" type="button" data-ori-zero="mandrel">↺ 0°</button>
+   <button class="btn mini" type="button" id="mLevel" aria-pressed="false">📏 Enderezar con 2 puntos</button>
+ </div>
+ <div class="status" id="mOriStatus"></div>
+ </div>
+ <div class="ori-card" data-ori-card="preform">
+ <div class="ori-head"><b>Preforma / pieza</b><button class="btn mini" type="button" data-ori-reset="preform" title="Restablecer giro e inversión">↺ Restablecer</button></div>
+ <div class="grid2 ori-fields">
+   <label>Girar ángulo (°) <input id="pAngle" type="number" step="0.1" min="-180" max="180" value="0" /></label>
+   <label>Pivote <select id="pPivot"><option value="center">Centro</option><option value="origin">Z0 / X0</option></select></label>
+ </div>
+ <div class="ori-angles"><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="-5" aria-label="Girar Preforma / pieza -5 grados">−5°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="-1" aria-label="Girar Preforma / pieza -1 grados">−1°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="-0.1" aria-label="Girar Preforma / pieza -0.1 grados">−0.1°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="0.1" aria-label="Girar Preforma / pieza 0.1 grados">+0.1°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="1" aria-label="Girar Preforma / pieza 1 grados">+1°</button><button class="btn mini" type="button" data-ori-role="preform" data-ori-d="5" aria-label="Girar Preforma / pieza 5 grados">+5°</button></div>
+ <div class="grid2 ori-inverts">
+   <button class="btn mini" type="button" id="pInvZ" aria-pressed="false" title="Espejo horizontal: la cara del rin queda al otro lado">↔ Invertir Z</button>
+   <button class="btn mini" type="button" id="pInvX" aria-pressed="false" title="Espejo vertical: invertir arriba y abajo">↕ Invertir X/Ø</button>
+ </div>
+ <div class="grid2 ori-tools">
+   <button class="btn mini" type="button" data-ori-zero="preform">↺ 0°</button>
+   <button class="btn mini" type="button" id="pLevel" aria-pressed="false">📏 Enderezar con 2 puntos</button>
+ </div>
+ <div class="status" id="pOriStatus"></div>
+ </div>
+ <p class="hint">Ángulo positivo: contra reloj. Invertir conserva la posición de la figura. No cambia el programa NC.</p>
+ <button class="btn mini wide" type="button" id="oriResetAll">↺ Restablecer giro e inversión de ambos</button>
+ </div>
+          <div class="status" id="stAcomodo">Coloca el mandril bajo la trayectoria (descontando el radio de nariz de cada herramienta) y asienta la preforma sobre el mandril. No cambia el programa NC.</div>
+          <div class="ac-realdims" id="secRealDims" style="margin-top:8px;padding:8px;border:1px solid #334155;border-radius:8px">
+            <div style="font-size:12px;font-weight:700;margin-bottom:4px">📐 Ajustar con medidas reales <span style="font-weight:400;opacity:.75">(no toca el NC)</span></div>
+            <div class="ac-row" style="margin-bottom:4px">
+              <label>Pieza <select id="fDimPiece"><option value="preform">Preforma / Casting</option><option value="mandrel">Mandril</option></select></label>
+            </div>
+            <div class="status" id="stForgeDims" style="margin:4px 0">Actual: —</div>
+            <div class="ac-row" style="gap:6px;flex-wrap:wrap">
+              <label style="font-size:11px">Largo Z (mm) <input id="fDimL" type="text" inputmode="decimal" style="width:72px" placeholder="largo" /></label>
+              <label style="font-size:11px">Ø máx (mm) <input id="fDimDMax" type="text" inputmode="decimal" style="width:72px" placeholder="Ø máx" /></label>
+              <label style="font-size:11px">2.º Ø (mm) <input id="fDimDMin" type="text" inputmode="decimal" style="width:68px" placeholder="opcional" /></label>
+            </div>
+            <div class="ac-row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
+              <button class="btn mini" type="button" id="btnFDimTwo" aria-pressed="false">📏 Medir 2 puntos 0/2</button>
+              <select id="fDimAxis" style="font-size:11px"><option value="z">Cota en Z</option><option value="dia">Cota en Ø</option><option value="both">Ambos</option></select>
+              <input id="fDimTwoMm" type="text" inputmode="decimal" style="width:68px" placeholder="mm reales" hidden />
+            </div>
+            <div class="status" id="stForgeDimTwo" hidden></div>
+            <div class="status" id="stForgeDimWarn" style="color:#f59e0b" hidden></div>
+            <div class="status" id="stForgeDimApply" style="color:#4ade80" hidden></div>
+            <div class="ac-row" style="gap:6px;margin-top:6px">
+              <button class="btn mini primary" type="button" id="btnFDimApply">✓ Aplicar medidas</button>
+              <button class="btn mini" type="button" id="btnFDimReset" disabled>↺ Restablecer</button>
+            </div>
+          </div>
+          <details class="ac-guide"><summary>❓ ¿Dónde va Z0 / X0?</summary><ul>
+            <li><b>X0 (eje):</b> es el centro del mandril (Ø=0). En Forge un DXF dibujado debajo del eje se sube solo (se toma su distancia al eje). Si la pieza sale a media altura o al doble, revisa <b>DXF Y</b> (Ø o Radio).</li>
+            <li><b>Z0:</b> es el cero axial del programa. En Forge +Z va a la derecha. Si la pieza quedó al revés, marca <b>↔ Voltear Z</b>.</li>
+            <li><b>Sin adivinar números:</b> toca <b>✨ Acomodar automático</b>, o usa <b>✋ Mover con el dedo</b> y <b>📍 Tocar pieza → trayectoria</b> sobre la vista 2D.</li>
+          </ul></details>
+        </section>
+        <section>
+          <h3>Mandril</h3>
+          <div class="file-row"><label class="file-btn">📂 Cargar mandril (.STP / .STEP / .DXF)<input id="fileMandrel" type="file" /></label><button id="btnRemoveMandrel" class="btn remove" type="button" disabled title="Quitar el archivo de mandril y volver al paramétrico">🗑 Quitar</button></div>
+          <div class="status" id="stMandrel">Paramétrico (demo)</div>
+          <div class="diameter-readout" id="diaMandrel"></div>
+          <details><summary>Mandril paramétrico</summary>
+            <div class="grid2">
+              <label>Z base <input id="mZBase" type="number" step="0.5" /></label>
+              <label>Largo Z <input id="mLen" type="number" step="1" /></label>
+              <label>Ø base <input id="mDBase" type="number" step="0.5" /></label>
+              <label>Ø nariz <input id="mDNose" type="number" step="0.5" /></label>
+              <label>Ø escalón trasero <input id="mLipD" type="number" step="0.5" /></label>
+              <label>Largo escalón <input id="mLipLen" type="number" step="0.5" /></label>
+            </div>
+            <button id="btnMandrelParam" class="btn wide">Usar mandril paramétrico</button>
+          </details>
+          <label class="chk" id="mInnerWrap" hidden><input id="mInner" type="checkbox" /> Usar cara interior del .STP</label>
+          <div class="align-box">
+            <div class="align-row">
+              <label>ΔZ (mm) <input id="mDz" type="number" step="0.1" value="0" /></label>
+              <div class="nudges">
+                <button class="btn mini" type="button" data-nudge="mDz" data-d="-10">−10</button>
+                <button class="btn mini" type="button" data-nudge="mDz" data-d="-1">−1</button>
+                <button class="btn mini" type="button" data-nudge="mDz" data-d="1">+1</button>
+                <button class="btn mini" type="button" data-nudge="mDz" data-d="10">+10</button>
+              </div>
+            </div>
+            <div class="align-row">
+              <label>ΔX / ΔØ (mm) <input id="mDx" type="number" step="0.5" value="0" inputmode="decimal" title="Desplazamiento radial en diámetro: positivo aleja del eje, negativo acerca al eje" /></label>
+              <div class="nudges">
+                <button class="btn mini" type="button" data-nudge="mDx" data-d="-10" aria-label="Reducir ΔX 10 mm">−10</button>
+                <button class="btn mini" type="button" data-nudge="mDx" data-d="-1" aria-label="Reducir ΔX 1 mm">−1</button>
+                <button class="btn mini" type="button" data-nudge="mDx" data-d="1" aria-label="Aumentar ΔX 1 mm">+1</button>
+                <button class="btn mini" type="button" data-nudge="mDx" data-d="10" aria-label="Aumentar ΔX 10 mm">+10</button>
+              </div>
+            </div>
+            <div class="align-row">
+              <label class="chk"><input id="mFlip" type="checkbox" /> ↔ Voltear Z</label>
+              <button class="btn mini" type="button" id="btnAutoMandrel">🎯 Auto-alinear</button>
+            </div>
+            <label>DXF Y <select id="dxfY"><option value="diameter">Ø (diámetro)</option><option value="radius">Radio</option></select></label>
+            <div class="status" id="stAlignM"></div>
+          </div>
+        </section>
+        <section>
+          <h3>Preforma</h3>
+          <div class="file-row"><label class="file-btn">📂 Cargar preforma (.STP / .STEP / .DXF)<input id="filePreform" type="file" /></label><button id="btnRemovePreform" class="btn remove" type="button" disabled title="Quitar el archivo de preforma y volver a la paramétrica">🗑 Quitar</button></div>
+          <div class="status" id="stPreform">Paramétrica (demo)</div>
+          <div class="diameter-readout" id="diaPreform"></div>
+          <details><summary>Preforma paramétrica</summary>
+            <div class="grid2">
+              <label>Z inicio <input id="pZStart" type="number" step="0.5" /></label>
+              <label>Largo inicial <input id="pLen" type="number" step="1" /></label>
+              <label>Espesor barril <input id="pT" type="number" step="0.1" /></label>
+              <label>Espesor frente <input id="pTf" type="number" step="0.1" /></label>
+            </div>
+            <button id="btnPreformParam" class="btn wide">Usar preforma paramétrica</button>
+          </details>
+          <div class="align-box">
+            <div class="align-row">
+              <label>ΔZ (mm) <input id="pDz" type="number" step="0.1" value="0" /></label>
+              <div class="nudges">
+                <button class="btn mini" type="button" data-nudge="pDz" data-d="-10">−10</button>
+                <button class="btn mini" type="button" data-nudge="pDz" data-d="-1">−1</button>
+                <button class="btn mini" type="button" data-nudge="pDz" data-d="1">+1</button>
+                <button class="btn mini" type="button" data-nudge="pDz" data-d="10">+10</button>
+              </div>
+            </div>
+            <div class="align-row">
+              <label>ΔX / ΔØ (mm) <input id="pDx" type="number" step="0.5" value="0" inputmode="decimal" title="Desplazamiento radial en diámetro: positivo aleja del eje, negativo acerca al eje" /></label>
+              <div class="nudges">
+                <button class="btn mini" type="button" data-nudge="pDx" data-d="-10" aria-label="Reducir ΔX 10 mm">−10</button>
+                <button class="btn mini" type="button" data-nudge="pDx" data-d="-1" aria-label="Reducir ΔX 1 mm">−1</button>
+                <button class="btn mini" type="button" data-nudge="pDx" data-d="1" aria-label="Aumentar ΔX 1 mm">+1</button>
+                <button class="btn mini" type="button" data-nudge="pDx" data-d="10" aria-label="Aumentar ΔX 10 mm">+10</button>
+              </div>
+            </div>
+            <div class="align-row">
+              <label class="chk"><input id="pFlip" type="checkbox" /> ↔ Voltear Z</label>
+              <div class="auto-actions">
+                <button class="btn mini" type="button" id="btnAutoPreform">🎯 Auto-alinear</button>
+                <button class="btn mini" type="button" id="btnAutoSeatPreform" title="Asentar la pared interior de la preforma sobre el mandril">🎯 Auto-asentar Ø</button>
+              </div>
+            </div>
+            <label>DXF Y <select id="pDxfY"><option value="diameter">Ø (diámetro)</option><option value="radius">R (radio)</option></select></label>
+            <div class="status" id="stAlignP">Al cargar una preforma .STP/.DXF se alinea sola sobre el mandril.</div>
+            <div class="status" id="stRadialP" aria-live="polite"></div>
+          </div>
+        </section>
+        <section id="secNc">
+          <h3>Programa NC (.NCD / .NC / .TXT)</h3>
+          <div class="head-box" id="headBox1">
+            <div class="head-title" id="headTitle1" hidden><i class="hdot h1"></i>Cabeza 1</div>
+            <div class="file-row"><label class="file-btn"><span id="lblNc">📂 Cargar programa NC</span><input id="fileNc" type="file" /></label><button id="btnRemoveNc" class="btn remove" type="button" disabled title="Quitar el programa NC cargado y volver al de demo">🗑 Quitar</button></div>
+            <div class="status" id="stNc">Demo sintética O9100</div>
+            <div id="passChecks" class="checks"></div>
+          </div>
+          <div class="head-box h2box" id="headBox2" hidden>
+            <div class="head-title"><i class="hdot h2"></i>Cabeza 2</div>
+            <div class="file-row"><label class="file-btn">📂 Cargar Cabeza 2<input id="fileNc2" type="file" /></label><button id="btnRemoveNc2" class="btn remove" type="button" disabled title="Quitar el programa de Cabeza 2">🗑 Quitar</button></div>
+            <div class="status" id="stNc2">Sin programa</div>
+            <div id="passChecks2" class="checks"></div>
+          </div>
+          <div id="dualOpts" hidden>
+            <div class="auto-actions">
+              <label class="file-btn mini-file">📂 Cargar ambos<input id="fileNcBoth" type="file" multiple /></label>
+              <button id="btnSwapHeads" class="btn mini" type="button" title="Intercambiar los programas de Cabeza 1 y Cabeza 2">⇄ Intercambiar</button>
+            </div>
+            <div class="status" id="stSync"></div>
+            <p class="hint">Un archivo con (HEAD1) y (HEAD2) se reparte solo. Las esperas M100–M199 sincronizan ambas cabezas.</p>
+          </div>
+        </section>
+        <section id="secTailstock">
+          <h3>Contrapunto (Tailstock)</h3>
+          <label class="chk"><input id="tsActive" type="checkbox" checked /> Activo (sujeta cara frontal)</label>
+          <div class="grid2">
+            <label>Posición Z (mm) <input id="tsZ" type="number" step="0.5" /></label>
+            <label class="chk" style="align-self:end"><input id="tsAutoZ" type="checkbox" checked /> Auto (frente del mandril)</label>
+            <label>Ø plato (mm) <input id="tsD" type="number" step="1" /></label>
+            <label class="chk" style="align-self:end"><input id="tsAutoD" type="checkbox" checked /> Auto (Ø proporcional)</label>
+            <label>Espesor (mm) <input id="tsT" type="number" step="1" value="40" /></label>
+          </div>
+          <label>Lado fijo / flujo <select id="tsSide" class="wide">
+            <option value="auto">Auto (según sentido de las pasadas)</option>
+            <option value="front">Frente +Z sujeto por contrapunto → flujo hacia −Z</option>
+            <option value="back">Base trasera −Z sujeta → flujo hacia +Z</option>
+          </select></label>
+          <div class="status" id="stTail"></div>
+        </section>
+        <section>
+          <h3>Herramientas y offsets F2</h3>
+          <table id="toolTable" class="tools"><thead><tr><th>Herr.</th><th>R</th><th>Ø</th><th>F2 X</th><th>F2 Z</th><th></th></tr></thead><tbody></tbody></table>
+          <div class="status warn" id="stTools" aria-live="polite"></div>
+          <div class="tool-add">
+            <input id="newTool" type="text" placeholder="T0303" maxlength="5" aria-label="Código de herramienta" autocapitalize="characters" />
+            <button id="btnAddTool" class="btn mini" type="button">+ Agregar</button>
+            <button id="btnResetTools" class="btn mini" type="button" title="Volver a T0101 y T0205">Restablecer</button>
+          </div>
+          <p class="hint">Txxyy: xx herramienta, yy offset. X, Z del NC = centro del radio de nariz. F2 X en diámetro. Se guarda en este navegador.</p>
+        </section>
+        <section>
+          <h3>Material y proceso</h3>
+          <label>Aleación <select id="alloy"></select></label>
+          <div class="grid2">
+            <label>Temperatura (°C) <input id="temp" type="number" step="5" value="280" /></label>
+            <label>K (MPa) <input id="alloyK" type="number" step="1" /></label>
+            <label>n <input id="alloyN" type="number" step="0.01" /></label>
+            <label>ε₀ <input id="alloyE0" type="number" step="0.001" /></label>
+          </div>
+          <div class="grid2">
+            <label>Máx. red. por pasada (%) <input id="limPass" type="number" step="1" value="45" /></label>
+            <label>Máx. red. acumulada (%) <input id="limTotal" type="number" step="1" value="70" /></label>
+          </div>
+        </section>
+        <section>
+          <h3>Mapa de calor</h3>
+          <select id="heat" class="wide">
+            <option value="stress">Esfuerzo / Estrés (MPa)</option>
+            <option value="reduction">Reducción (%)</option>
+            <option value="strain">Deformación plástica (ε)</option>
+            <option value="thickness">Espesor (mm)</option>
+            <option value="risk">Riesgo / Contacto</option>
+          </select>
+          <label class="chk"><input id="showPreform" type="checkbox" checked /> Ver preforma inicial (punteada)</label>
+          <label class="chk"><input id="showCoat" type="checkbox" checked /> Mostrar diecoat (M9 / M10)</label>
+        </section>
+        <section id="secEvents">
+          <h3>Eventos del programa</h3>
+          <div id="eventList" class="events"></div>
+        </section>
+        <section>
+          <h3>Alertas</h3>
+          <ul id="alerts" class="alerts"><li class="ok">Sin alertas</li></ul>
+          <div class="status" id="stCalc"></div>
+        </section>
+        <p class="hint privacy">🔒 Todo se procesa localmente en tu navegador. Ningún archivo se sube a servidores.</p>
+      </aside>
+      <div id="backdrop"></div>
+      <main id="views" data-view="split">
+        <div id="pane2d" class="pane"><canvas id="c2d"></canvas><button class="btn mini fit" data-fit="2d" title="Reencuadrar (doble clic)">⛶</button></div>
+        <div id="pane3d" class="pane">
+          <div id="c3d"></div>
+          <div id="fallback3d" class="fallback" hidden></div>
+          <div class="cuts">
+            <button class="btn mini cut active" data-cut="360">360°</button>
+            <button class="btn mini cut" data-cut="270">270°</button>
+            <button class="btn mini cut" data-cut="180">180°</button>
+            <button class="btn mini fit" data-fit="3d" title="Reencuadrar">⛶</button>
+          </div>
+          <div class="pane-title">3D · rin revolucionado</div>
+        </div>
+      </main>
+    </div>
+    <footer id="player">
+      <div class="controls">
+        <button id="btnPlay" class="btn primary">▶ Play</button>
+        <div class="seg speeds">
+          <button class="btn seg-btn" data-speed="0.5">0.5×</button>
+          <button class="btn seg-btn active" data-speed="1">1×</button>
+          <button class="btn seg-btn" data-speed="2">2×</button>
+        </div>
+        <div class="slider-wrap">
+          <input id="slider" type="range" min="0" max="100" value="0" step="1" aria-label="Avance" />
+          <div id="marks" class="marks" aria-hidden="true"></div>
+        </div>
+        <span id="frameLbl" class="mono">0 / 0</span>
+      </div>
+      <div class="live" id="liveBar">
+        <div id="liveHeads" class="live-heads"></div>
+      </div>
+      <div class="pass-row">
+        <div class="ev-nav">
+          <button id="btnPrevEv" class="btn mini" type="button" title="Evento anterior" aria-label="Evento anterior">⏮</button>
+          <button id="btnNextEv" class="btn mini" type="button" title="Evento siguiente" aria-label="Evento siguiente">⏭</button>
+          <button id="btnCoat" class="btn mini active" type="button" title="Mostrar u ocultar el diecoat" aria-pressed="true">💧</button>
+        </div>
+        <div class="controls passes" id="passBtns"></div>
+      </div>
+      <div class="cards" id="cards"></div>
+      <div class="force"><canvas id="cForce"></canvas></div>
+    </footer>
+  </div>
+  <div id="toast" hidden></div>
+</body>
+</html>
